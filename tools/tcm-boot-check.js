@@ -29,7 +29,7 @@ function boot(label, setup) {
   const w = dom.window;
   const calls = { xhr: [], pda: [], pdaPost: [], gmSet: 0, gmStyle: 0 };
   if (setup.gm) {
-    w.GM_getValue = (k, d) => (String(k).indexOf('apiKey') >= 0 ? w.btoa('test-key-123456') : d);
+    w.GM_getValue = (k, d) => (String(k).indexOf('apiKey') >= 0 ? w.btoa('AbCdEfGhIjKlMnOp') : d);
     w.GM_setValue = () => { calls.gmSet++; };
     w.GM_deleteValue = () => {};
     w.GM_listValues = () => [];
@@ -38,7 +38,7 @@ function boot(label, setup) {
     w.GM_xmlhttpRequest = (opts) => { calls.xhr.push(opts && opts.url); };
   }
   if (setup.pda) {
-    w.localStorage.setItem('TCM_v2_apiKey', 's:' + w.btoa('test-key-123456'));
+    w.localStorage.setItem('TCM_v2_apiKey', 's:' + w.btoa('AbCdEfGhIjKlMnOp'));
     w.PDA_httpGet = (url) => {
       calls.pda.push(url);
       return Promise.resolve('{"error":{"code":2,"error":"Incorrect key"}}');

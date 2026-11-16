@@ -76,7 +76,9 @@ A train counts only when Torn shows a new confirmation that is not an error. The
 
 Quick Train, Train Next, and Stat Rotation use the same rule: one press changes the dropdown, the next press submits that update, and a train is its own press. Cancel does not restore by itself. Withdrawal and deposit presets fill the amount and do not press Torn's button. The price tool fills the price and does not press Submit.
 
-Torn's scripting rule, on [the rules page](https://www.torn.com/rules.php) and in bogie's [26 January 2026 clarification](https://www.torn.com/forums.php?p=threads&f=1&t=16534470&b=0&a=0), says a non-API request must be directly and manually initiated by the user, on a page the player has loaded and is actively viewing. These company buttons are built so one press makes at most one such request. That is not a staff review and not a statement that the live game will behave exactly as the local tests do. The weekly target buttons inside the TCM panel still save local planning data; they do not send a company train or position update.
+The API key stays on this device. It is not written to the gist. Torn PDA's page storage can be cleared when the app restarts; 11.1.3 also keeps the key in PDA's own script storage when that store exists, and it accepts a plain key, a base64 key, and GMforPDA's `GMV2_` wrapper. A value that cannot be read is left in place. Only Torn's code 2 is reported as a rejected key, and that still does not delete it.
+
+Torn's scripting rule, on the rules page and in bogie's 26 January 2026 clarification, says a non-API request must be directly and manually initiated by the user, on a page the player has loaded and is actively viewing. These company buttons are built so one press makes at most one such request. That is not a staff review and not a statement that the live game will behave exactly as the local tests do. The weekly target buttons inside the TCM panel still save local planning data; they do not send a company train or position update.
 
 ## Tests
 
@@ -90,6 +92,7 @@ node tools/tcm-sync-harness.js
 node tools/tcm-contract-stat-test.js
 node tools/tcm-contract-start-dom-test.js
 node tools/tcm-company-clicks-test.js
+node tools/tcm-api-key-test.js
 node tools/build-min-userscript.js
 ```
 

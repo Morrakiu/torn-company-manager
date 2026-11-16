@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TCM
 // @namespace    TCM
-// @version      11.1.2-beta
+// @version      11.1.3-beta
 // @charset      utf-8
 // @description  Decision-support dashboard for Torn City company directors. Financial tracking, employee effectiveness, training rotation, promotion projections, and recommendations. Company contract steps take one click per move, train, or restore.
 // @author       Morrakiu
@@ -129,6 +129,124 @@
         const body = err.responseText || (err.data && (err.data.message || err.data));
         if (body && typeof body !== 'object') bits.push(String(body).slice(0, 180));
         return bits.filter(Boolean).join(': ').slice(0, 400);
+    }
+    function _tcmIsPromise(v) {
+        return !!v && (typeof v === 'object' || typeof v === 'function') && typeof v.then === 'function';
+    }
+    function _tcmLooksLikeTornKey(s) {
+        return /^[A-Za-z0-9]{16}$/.test(String(s || ''));
+    }
+    // Stored forms seen in the wild: plain key, base64, TCM's s:/j: prefix,
+    // and GMforPDA's GMV2_ + JSON.stringify wrapper. Never write from here.
+    function _tcmDecodeApiMaterial(raw) {
+        if (_tcmIsPromise(raw)) return { key: '', pending: true };
+        let v = raw;
+        if (v == null) return { key: '' };
+        if (typeof v !== 'string') {
+            try { v = JSON.stringify(v); } catch (e) { return { key: '' }; }
+        }
+        v = v.trim();
+        if (!v) return { key: '' };
+        for (let i = 0; i < 4; i++) {
+            if (_tcmLooksLikeTornKey(v)) return { key: v, stored: btoa(v) };
+            if (v.startsWith('GMV2_')) {
+                const json = v.slice(5);
+                if (!json || json === 'undefined') return { key: '' };
+                try { v = JSON.parse(json); } catch (e) { v = json; }
+                v = v == null ? '' : String(v).trim();
+                continue;
+            }
+            if (v.startsWith('s:') || v.startsWith('j:') || v.startsWith('n:') || v.startsWith('b:')) {
+                v = String(_tcmLsDecode(v, '') || '').trim();
+                continue;
+            }
+            if (v.charAt(0) === '"' && v.charAt(v.length - 1) === '"') {
+                try { v = JSON.parse(v); } catch (e) { v = v.slice(1, -1); }
+                v = v == null ? '' : String(v).trim();
+                continue;
+            }
+            if (/^[A-Za-z0-9+/]+={0,2}$/.test(v) && v.length >= 16 && v.length % 4 === 0) {
+                try {
+                    const dec = atob(v);
+                    if (_tcmLooksLikeTornKey(dec) || dec.startsWith('GMV2_') || dec.startsWith('s:') || dec.charAt(0) === '"') {
+                        v = dec.trim();
+                        continue;
+                    }
+                } catch (e) {}
+            }
+            break;
+        }
+        if (_tcmLooksLikeTornKey(v)) return { key: v, stored: btoa(v) };
+        return { key: '', unreadable: true };
+    }
+    function _tcmClassifyApiFailure(err) {
+        const code = Number(err && err.code);
+        const status = Number(err && (err.status != null ? err.status : err.httpStatus));
+        if (code === 2) return { kind: 'auth', retry: false, message: 'Torn rejected this API key (code 2). The saved key was not erased.' };
+        if (code === 1) return { kind: 'missing', retry: false, message: 'No API key is loaded.' };
+        if (code === 5) return { kind: 'retry', retry: true, message: 'Torn rate limit (code 5). The saved key was not changed. Retry in a moment.' };
+        if (code === 16 || code === 15) return { kind: 'access', retry: true, message: 'This key cannot read that selection (code ' + code + '). The saved key was not changed.' };
+        if (code === 8 || code === 9 || code === 13 || code === 14 || code === 17) return { kind: 'retry', retry: true, message: 'Torn did not accept the request (code ' + code + '). The saved key was not changed.' };
+        if (code === -1 || code === -2 || code === -3 || status === 0 || !Number.isFinite(code)) {
+            return { kind: 'retry', retry: true, message: 'Torn did not answer. The saved key was not changed.' };
+        }
+        const msg = (err && (err.msg || err.message)) || ('Torn API error (code ' + code + ').');
+        return { kind: 'retry', retry: true, message: String(msg) + ' The saved key was not changed.' };
+    }
+    function _tcmRememberSecret(storageKey, stored) {
+        _tcmPending.set(storageKey, stored);
+        _tcmTombstones.delete(storageKey);
+        try {
+            if (typeof _gmSet === 'function') _gmSet(storageKey, stored);
+            else localStorage.setItem(storageKey, _tcmLsEncode(stored));
+        } catch (e) {
+            try { localStorage.setItem(storageKey, _tcmLsEncode(stored)); } catch (e2) {}
+        }
+        try {
+            if (typeof PDA_storage !== 'undefined' && PDA_storage && typeof PDA_storage.set === 'function') {
+                const pending = PDA_storage.set(storageKey, stored);
+                if (_tcmIsPromise(pending)) pending.catch(function () {});
+            }
+        } catch (e) {}
+    }
+    async function _tcmReadSecretCandidates(storageKey) {
+        const out = [];
+        if (_tcmPending.has(storageKey) && !_tcmTombstones.has(storageKey)) out.push(_tcmPending.get(storageKey));
+        if (typeof _gmGet === 'function') {
+            try {
+                let v = _gmGet(storageKey, undefined);
+                if (_tcmIsPromise(v)) v = await v;
+                if (v != null && v !== '') out.push(v);
+            } catch (e) {}
+        }
+        try {
+            if (typeof PDA_storage !== 'undefined' && PDA_storage && typeof PDA_storage.get === 'function') {
+                const v = await PDA_storage.get(storageKey, null);
+                if (v != null && v !== '') out.push(v);
+            }
+        } catch (e) {}
+        try {
+            const raw = localStorage.getItem(storageKey);
+            if (raw != null && raw !== '') out.push(raw);
+        } catch (e) {}
+        return out;
+    }
+    async function _tcmHydrateSecret(storageKey) {
+        const candidates = await _tcmReadSecretCandidates(storageKey);
+        for (let i = 0; i < candidates.length; i++) {
+            const dec = _tcmDecodeApiMaterial(candidates[i]);
+            if (!dec.key) continue;
+            _tcmPending.set(storageKey, dec.stored);
+            if (candidates.indexOf(dec.stored) === -1) _tcmRememberSecret(storageKey, dec.stored);
+            return dec.key;
+        }
+        return '';
+    }
+    function _tcmHydrateApiKey() {
+        return Promise.all([
+            _tcmHydrateSecret(TCM.NS + 'apiKey'),
+            _tcmHydrateSecret(TCM.NS + 'companyKey')
+        ]).then(function (pair) { return pair[0] || ''; });
     }
     // TornPDA's PDA_http* handlers return {status, statusText, responseText, responseHeaders}.
     // Older builds and some shims resolve the raw body string instead.
@@ -388,7 +506,7 @@
 
 
     const TCM = {
-        VERSION: '11.1.2-beta',
+        VERSION: '11.1.3-beta',
         NS: 'TCM_v2_',
         API_BASE: 'https://api.torn.com',
         API_RATE_LIMIT_MS: 1000,
@@ -574,29 +692,26 @@
 },
         getApiKey() {
             const raw = _tcmGmGet(TCM.NS + 'apiKey', '');
-            if (!raw) return '';
-            try {
-                const decoded = atob(raw);
-                return decoded;
-            } catch (e) {
-
-                _tcmGmSet(TCM.NS + 'apiKey', btoa(raw));
-                return raw;
-            }
+            if (_tcmIsPromise(raw)) return '';
+            return _tcmDecodeApiMaterial(raw).key || '';
         },
-setApiKey(k) {
-            _tcmGmSet(TCM.NS + 'apiKey', btoa(k));
-
+        setApiKey(k) {
+            const clean = String(k || '').trim();
+            if (!clean) return;
+            _tcmRememberSecret(TCM.NS + 'apiKey', btoa(clean));
             _tcmGmSet(TCM.NS + 'my_torn_id', '');
             _tcmGmSet(TCM.NS + 'companyKey', '');
         },
 
         getCompanyKey() {
             const raw = _tcmGmGet(TCM.NS + 'companyKey', '');
-            if (!raw) return '';
-            try { return atob(raw); } catch (e) { return ''; }
+            if (_tcmIsPromise(raw)) return '';
+            return _tcmDecodeApiMaterial(raw).key || '';
         },
-setCompanyKey(k) { _tcmGmSet(TCM.NS + 'companyKey', k ? btoa(k) : ''); },
+        setCompanyKey(k) {
+            const clean = String(k || '').trim();
+            _tcmRememberSecret(TCM.NS + 'companyKey', clean ? btoa(clean) : '');
+        },
         fullReset() {
             try {
                 (_tcmGmList() || []).forEach(k => {
@@ -17084,6 +17199,7 @@ tcmById('tcm-tornstats-paste').value = '';
 <div class="tcm-section-label">Welcome to Torn Company Manager v${TCM.VERSION}</div>
 <div class="tcm-notice" style="line-height:1.7;">
 A <strong>custom key</strong> is all you need — same link for directors and employees.<br>
+<span style="color:#aaa;font-size:11px;">This screen means no key is loaded on this device. A Torn outage, rate limit, or access-level limit does not erase a saved key.</span><br>
 <span style="color:#aaa;font-size:11px;">Directors get the full dashboard. Employees / non-directors get a <strong>limited public-data view</strong> (whatever Torn returns for your role).</span><br>
 <a href="https://www.torn.com/preferences.php#tab=api?step=addNewKey&company=search,snapshot,companies,employees,profile,detailed,applications,news,stock&user=hof,basic,log&logIds=104&title=TCM"
 target="_blank" rel="noopener"
@@ -19474,20 +19590,26 @@ try {
                 ]);
 
 if (data.status === 'rejected') {
-                    const _code = data.reason?.code;
-                    // Incorrect / empty key — hard fail
-                    if ([1, 2].includes(_code)) {
-                        UI.showError(data.reason?.msg || 'API key error');
+                    const _code = Number(data.reason?.code);
+                    const _fail = _tcmClassifyApiFailure(data.reason || {});
+                    if (_fail.kind === 'missing') {
+                        UI.showSetup();
                         this._refreshInFlight = false;
                         return;
                     }
-                    // Even progressive load failed — offer company key help + limited-mode note
-                    if ([6, 7, 15, 16].includes(_code)) {
+                    if (_fail.kind === 'auth') {
+                        UI.showError(_fail.message);
+                        this._refreshInFlight = false;
+                        return;
+                    }
+                    if (_code === 16 || _code === 15 || _code === 6 || _code === 7) {
                         UI.showLimitedAccessHelp(data.reason);
                         this._refreshInFlight = false;
                         return;
                     }
-                    throw data.reason;
+                    UI.showError(_fail.message);
+                    this._refreshInFlight = false;
+                    return;
                 }
                 const companyData = data.value;
                 const _tcmAccess = companyData._tcmAccess || {
@@ -19798,9 +19920,10 @@ console.log('[TCM DEBUG] myTornId resolved to:', JSON.stringify(myTornId));
                 }
 
 } catch (err) {
-                console.error('[TCM] Refresh failed:', err);
-                const msg = err?.msg || err?.message || `Unknown error (code: ${err?.code ?? 'none'})`;
-                UI.showError(msg);
+                console.error('[TCM] Refresh failed:', err && (err.code != null ? err.code : err.name) || err);
+                const _fail = _tcmClassifyApiFailure(err || {});
+                if (_fail.kind === 'missing') UI.showSetup();
+                else UI.showError(_fail.message);
             } finally {
                 this._refreshInFlight = false;
             }
@@ -22959,13 +23082,20 @@ const trainNextBtn = tcmById('tcm-train-next-btn');
             }
         };
         try {
-            if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', _run, { once: true });
-            else _run();
+            const startApp = () => {
+                _tcmHydrateApiKey().catch(function () { return ''; }).then(function () { _run(); });
+            };
+            if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', startApp, { once: true });
+            else startApp();
         } catch (err) {
             tcmShowBootError(err);
         }
     }
     if (typeof window !== 'undefined' && window.__TCM_TEST_HOOKS) {
+        window.__TCM_TEST_HOOKS.decodeApiMaterial = _tcmDecodeApiMaterial;
+        window.__TCM_TEST_HOOKS.classifyApiFailure = _tcmClassifyApiFailure;
+        window.__TCM_TEST_HOOKS.hydrateApiKey = _tcmHydrateApiKey;
+        window.__TCM_TEST_HOOKS.looksLikeTornKey = _tcmLooksLikeTornKey;
         window.__TCM_TEST_HOOKS.versionRank = _tcmVersionRank;
         window.__TCM_TEST_HOOKS.planTrainingLogPage = _tcmPlanTrainingLogPage;
         window.__TCM_TEST_HOOKS.trainingLogQuery = _tcmTrainingLogQuery;
