@@ -210,6 +210,7 @@
         clone: clone, canon: canon, same: same, hash: hash, enc: enc, dec: dec,
         isSecretKey: isSecretKey, emptyJournal: emptyJournal, diff: diff,
         observe: observe, append: append, fold: fold, canonical: canonical,
+        cmp: cmp, maximal: maximal, isAfter: isAfter,
         logKey: logKey, saleKey: saleKey, isDatePath: isDatePath
     };
 });

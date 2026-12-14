@@ -108,5 +108,32 @@ assert.throws(() => Sync.assertGithub('https://www.torn.com/companies.php'), /Bl
 const flat = S.flatten({ settings: { theme: 'dark', apiKey: 'AbCdEfGhIjKlMnOp' }, trained_log: {} });
 assert.ok(!JSON.stringify(flat).includes('AbCdEfGhIjKlMnOp'));
 
+const Repair = require('../dashboard/lib/repair.js');
+const jtPath = 'log/' + encodeURIComponent('100') + '/' + encodeURIComponent('L1');
+const jtRow = { date: '2020-01-01', ts: 1000, name: 'JT100', _logId: 'L1' };
+let writer = S.emptyJournal('writer11');
+writer = S.append(writer, [{ path: jtPath, op: 'set', value: jtRow }]);
+let wiper = S.emptyJournal('wiper222');
+wiper = S.observe(wiper, [writer]);
+wiper = S.append(wiper, [{ path: jtPath, op: 'del' }]);
+assert.ok(!Object.prototype.hasOwnProperty.call(S.fold([], [writer, wiper]).flat, jtPath), 'a later delete currently hides the train');
+const restores = S.suspiciousLogRestores([writer, wiper]);
+assert.strictEqual(restores.length, 1);
+assert.strictEqual(restores[0].value.name, 'JT100');
+assert.strictEqual(Repair.suspiciousLogRestores(J, [writer, wiper]).length, 1);
+let ownerDel = S.emptyJournal('writer11');
+ownerDel = S.append(ownerDel, [{ path: jtPath, op: 'set', value: jtRow }]);
+ownerDel = S.append(ownerDel, [{ path: jtPath, op: 'del' }]);
+assert.strictEqual(S.suspiciousLogRestores([ownerDel]).length, 0, 'a device may delete a row it wrote');
+const full = S.fold([], [writer]).flat;
+assert.ok(J.diff(full, {}).some(op => op.op === 'del'));
+assert.strictEqual(Repair.localEdits(J, full, {}).length, 0, 'an empty dashboard must not delete trains');
+assert.strictEqual(S.trainCounts(full).find(row => row.name === 'JT100').trains, 1);
+const dup = {};
+dup['log/100/a'] = { name: 'JT100', _logId: 'L1', ts: 1 };
+dup['log/100/b'] = { name: 'JT100', _logId: 'L1', ts: 2 };
+dup['log/100/c'] = { name: 'JT100', _logId: 'L2', ts: 3 };
+assert.strictEqual(Repair.trainCounts(dup).find(row => row.empId === '100').trains, 2);
+
 console.log('dashboard: journal, lifetime, and hosts');
 process.exit(0);

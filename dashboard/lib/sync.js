@@ -81,7 +81,32 @@
             if (!Object.keys(files).length) return Promise.resolve(null);
             return gh(token, 'PATCH', 'https://api.github.com/gists/' + encodeURIComponent(gistId), { files: files });
         }
-        return { readGist: readGist, integrate: integrate, pushJournal: pushJournal, pushLife: pushLife, parseFiles: parseFiles, scrub: scrub, assertGithub: assertGithub };
+        async function listRevisions(token, gistId) {
+            const data = await gh(token, 'GET', 'https://api.github.com/gists/' + encodeURIComponent(gistId) + '/commits');
+            return Array.isArray(data) ? data : [];
+        }
+        async function readRevision(token, gistId, sha) {
+            const data = await gh(token, 'GET', 'https://api.github.com/gists/' + encodeURIComponent(gistId) + '/' + encodeURIComponent(sha));
+            const files = {};
+            Object.keys(data.files || {}).forEach(name => {
+                const f = data.files[name];
+                if (f && typeof f.content === 'string') files[name] = f.content;
+            });
+            return { files: files, updated: data.updated_at || '', sha: sha };
+        }
+        async function backupFiles(token, gistId, files, note) {
+            const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+            const name = 'tcm-backup-' + stamp + '.json';
+            const snapshot = { at: new Date().toISOString(), note: note || 'Manual backup', files: files };
+            await gh(token, 'PATCH', 'https://api.github.com/gists/' + encodeURIComponent(gistId), { files: { [name]: { content: JSON.stringify(snapshot) } } });
+            return name;
+        }
+        async function patchNamed(token, gistId, named) {
+            const files = {};
+            Object.keys(named || {}).forEach(name => { files[name] = { content: named[name] }; });
+            return gh(token, 'PATCH', 'https://api.github.com/gists/' + encodeURIComponent(gistId), { files: files });
+        }
+        return { readGist: readGist, integrate: integrate, pushJournal: pushJournal, pushLife: pushLife, parseFiles: parseFiles, scrub: scrub, assertGithub: assertGithub, listRevisions: listRevisions, readRevision: readRevision, backupFiles: backupFiles, patchNamed: patchNamed };
     }
     return { create: create, parseFiles: parseFiles, scrub: scrub, assertGithub: assertGithub };
 });

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TCM
 // @namespace    TCM
-// @version      11.2.0-beta
+// @version      11.2.1-beta
 // @charset      utf-8
 // @description  Decision-support dashboard for Torn City company directors. Financial tracking, employee effectiveness, training rotation, promotion projections, and recommendations. Company contract steps take one click per move, train, or restore.
 // @author       Morrakiu
@@ -506,7 +506,7 @@
 
 
     const TCM = {
-        VERSION: '11.2.0-beta',
+        VERSION: '11.2.1-beta',
         NS: 'TCM_v2_',
         API_BASE: 'https://api.torn.com',
         API_RATE_LIMIT_MS: 1000,
@@ -3841,6 +3841,51 @@ function runCapture() {
             }
             return { flat: flat, conflicts: conflicts };
         },
+        /* A delete of a log row is untrusted when that device never wrote the row.
+           The 11.2.0 dashboard did this by diffing a full remote fold against an empty local copy. */
+        suspiciousLogRestores(journals) {
+            const byPath = new Map();
+            (journals || []).forEach(j => {
+                ((j && j.ops) || []).forEach(op => {
+                    if (!op || !op.path || String(op.path).indexOf('log/') !== 0) return;
+                    if (!byPath.has(op.path)) byPath.set(op.path, []);
+                    byPath.get(op.path).push(op);
+                });
+            });
+            const restores = [];
+            for (const [path, ops] of byPath) {
+                const maxes = this.maximal(ops).sort((a, b) => this.cmp(a, b));
+                const winner = maxes[maxes.length - 1];
+                if (!winner || winner.op !== 'del') continue;
+                const everSet = ops.some(op => op.device === winner.device && op.op !== 'del');
+                if (everSet) continue;
+                const sets = ops.filter(op => op.op !== 'del' && op.value);
+                if (!sets.length) continue;
+                sets.sort((a, b) => this.cmp(a, b));
+                restores.push({ path: path, op: 'set', value: this.clone(sets[sets.length - 1].value) });
+            }
+            return restores;
+        },
+        trainCounts(flat) {
+            const seen = {};
+            const byEmp = {};
+            Object.keys(flat || {}).forEach(path => {
+                if (path.indexOf('log/') !== 0) return;
+                const row = flat[path];
+                if (!row || typeof row !== 'object') return;
+                const bits = path.slice(4).split('/');
+                const emp = this.dec(bits[0] || '');
+                const key = row._logId ? ('id:' + row._logId) : (row.ts != null ? ('ts:' + row.ts) : path);
+                const dedupe = emp + '|' + key;
+                if (seen[dedupe]) return;
+                seen[dedupe] = 1;
+                const name = row.name || emp;
+                if (!byEmp[emp]) byEmp[emp] = { empId: String(emp), name: name, trains: 0 };
+                byEmp[emp].trains += 1;
+                if (row.name) byEmp[emp].name = row.name;
+            });
+            return Object.keys(byEmp).map(id => byEmp[id]).sort((a, b) => b.trains - a.trains || String(a.name).localeCompare(String(b.name)));
+        },
         integrate(localJournal, remote, pendingFlat) {
             const others = (remote.journals || []).filter(j => j && j.deviceId !== localJournal.deviceId);
             let journal = this.observe(localJournal, others);
@@ -4404,6 +4449,21 @@ function runCapture() {
             try { Storage.set('gist_open_conflicts', this._conflicts); }
             finally { this._applying = false; }
             if (this._holdPushes) return { held: true };
+            const restores = GistJournal.suspiciousLogRestores(parsed.journals.concat([this._journal]));
+            if (restores.length) {
+                const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+                const backupName = 'tcm-backup-' + stamp + '.json';
+                const snapshot = { at: new Date().toISOString(), note: 'Before restoring train rows deleted by a device that never wrote them', files: {} };
+                Object.keys(files).forEach(name => {
+                    if (name.indexOf('tcm-j-') === 0 || name.indexOf('tcm-b-') === 0) snapshot.files[name] = files[name];
+                });
+                await this._patchFiles(cfg, { [backupName]: JSON.stringify(snapshot) });
+                this._journal = GistJournal.append(this._journal, restores);
+                this._saveJournal();
+                result = GistJournal.integrate(this._journal, remote, null);
+                this._applyFolded(GistJournal.unflatten(result.flat));
+                this._flat = GistJournal.flatten(this._collect());
+            }
             try { this._absorbLife(files); } catch (e) { console.warn('[TCM] lifetime merge', e && e.message); }
             await this._publish(cfg, files);
             try { await this._publishLife(cfg, files); } catch (e) { console.warn('[TCM] lifetime publish', e && e.message); }

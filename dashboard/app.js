@@ -145,8 +145,9 @@
     }
     function syncView() {
         const rows = (state.conflicts || []).map(c => '<tr><td>' + esc(c.path) + '</td><td>' + esc(c.keptDevice) + '</td><td>' + esc(c.kept == null ? 'deleted' : JSON.stringify(c.kept)).slice(0, 80) + '</td></tr>').join('');
-        return '<div class="row"><button class="primary" id="sync-now">Sync gist</button></div>' +
-            '<p class="notice">This browser is its own device. It writes only its journal and its lifetime files. Tokens stay in this browser.</p>' +
+        return '<div class="row"><button class="primary" id="sync-now">Sync gist</button><button id="list-revs">List gist history</button></div>' +
+            '<p class="notice">This browser is its own device. Sync publishes only this device\'s journal and lifetime files. It does not delete another device\'s trains. A saved key and token stay in this browser. GitHub also keeps older gist revisions at <code>https://gist.github.com/</code> plus your gist id, then Revisions.</p>' +
+            '<div id="rev-list"></div>' +
             '<table><thead><tr><th>Conflict path</th><th>Kept device</th><th>Kept value</th></tr></thead><tbody>' +
             (rows || '<tr><td colspan="3">No open conflicts.</td></tr>') + '</tbody></table>';
     }
@@ -196,6 +197,8 @@
         if (filter) filter.onclick = render;
         const sync = document.getElementById('sync-now');
         if (sync) sync.onclick = () => syncGist().catch(showFail);
+        const revs = document.getElementById('list-revs');
+        if (revs) revs.onclick = () => listHistory().catch(showFail);
         document.querySelectorAll('[data-sale]').forEach(btn => {
             btn.onclick = () => setPreferred(btn.getAttribute('data-sale'), btn.getAttribute('data-stat'));
         });
@@ -296,21 +299,68 @@
         state.status = 'Reading gist…';
         const remote = await Sync.readGist(token, gistId);
         const merged = Sync.integrate(state.journal, remote.files);
-        const pending = J.diff(merged.flat, state.flat);
+        const edits = window.TCMRepair.localEdits(J, merged.flat, state.flat);
         let journal = merged.journal;
-        if (pending.length) journal = J.append(journal, pending);
+        if (edits.length) journal = J.append(journal, edits);
         state.journal = journal;
-        const folded = J.fold(merged.bases, [journal].concat(Sync.parseFiles(remote.files).journals.filter(j => j.deviceId !== journal.deviceId)));
+        const others = Sync.parseFiles(remote.files).journals.filter(j => j.deviceId !== journal.deviceId);
+        const folded = J.fold(merged.bases, [journal].concat(others));
         state.flat = folded.flat;
         state.conflicts = folded.conflicts;
-        state.life = Life.mergeFiles(Object.assign({}, remote.files, lifeFileMap()));
-        const incoming = Life.mergeFiles(remote.files);
-        Life.ingest(state.life, Object.keys(incoming).map(id => incoming[id]));
+        state.life = Life.mergeFiles(remote.files);
+        const localLife = Life.mergeFiles(lifeFileMap());
+        Life.ingest(state.life, Object.keys(localLife).map(id => localLife[id]));
         saveJournal();
         saveLife();
         await Sync.pushJournal(token, gistId, state.journal);
         await pushLife();
         state.status = 'Synced';
+        state.error = '';
+        render();
+    }
+    function countsFromFiles(files) {
+        const parsed = Sync.parseFiles(files);
+        const folded = J.fold(parsed.bases, parsed.journals);
+        return window.TCMRepair.trainCounts(folded.flat);
+    }
+    async function listHistory() {
+        const token = vaultGet('ghToken');
+        const gistId = vaultGet('gistId');
+        if (!token || !gistId) { state.error = 'Add a GitHub token and gist id first.'; render(); return; }
+        const commits = await Sync.listRevisions(token, gistId);
+        const box = document.getElementById('rev-list');
+        if (!box) return;
+        box.innerHTML = '<p class="notice">Each row is a gist revision. Preview counts, then restore only if you choose to. Restore writes a tcm-backup file first and does not delete files.</p>' +
+            commits.slice(0, 20).map(c => '<div class="row"><span>' + esc(c.committed_at || c.version) + '</span><button data-rev="' + esc(c.version) + '">Preview counts</button><button data-restore="' + esc(c.version) + '">Restore this revision</button><span data-counts="' + esc(c.version) + '"></span></div>').join('');
+        box.querySelectorAll('[data-rev]').forEach(btn => {
+            btn.onclick = async () => {
+                const rev = await Sync.readRevision(token, gistId, btn.getAttribute('data-rev'));
+                const counts = countsFromFiles(rev.files);
+                const slot = box.querySelector('[data-counts="' + btn.getAttribute('data-rev') + '"]');
+                if (slot) slot.textContent = counts.map(r => r.name + ': ' + r.trains).join(', ') || 'no train rows';
+            };
+        });
+        box.querySelectorAll('[data-restore]').forEach(btn => {
+            btn.onclick = () => restoreRevision(btn.getAttribute('data-restore')).catch(showFail);
+        });
+    }
+    async function restoreRevision(sha) {
+        const token = vaultGet('ghToken');
+        const gistId = vaultGet('gistId');
+        const current = await Sync.readGist(token, gistId);
+        const keep = {};
+        Object.keys(current.files).forEach(name => {
+            if (name.indexOf('tcm-j-') === 0 || name.indexOf('tcm-b-') === 0) keep[name] = current.files[name];
+        });
+        await Sync.backupFiles(token, gistId, keep, 'Before restoring gist revision ' + sha);
+        const rev = await Sync.readRevision(token, gistId, sha);
+        const files = {};
+        Object.keys(rev.files).forEach(name => {
+            if (name.indexOf('tcm-j-') === 0 || name.indexOf('tcm-b-') === 0) files[name] = rev.files[name];
+        });
+        if (!Object.keys(files).length) throw new Error('That revision has no journal files.');
+        await Sync.patchNamed(token, gistId, files);
+        state.status = 'Restored journals from ' + sha + '. Backup file was written first.';
         state.error = '';
         render();
     }
