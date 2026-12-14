@@ -2,7 +2,7 @@
 
 Tampermonkey and Torn PDA userscript for company directors on [Torn](https://www.torn.com).
 
-**Version:** 11.2.6-beta  
+**Version:** 11.2.7-beta  
 **Author:** Morrakiu  
 **Install / updates:** [Torn_Company_Manager.user.js](./Torn_Company_Manager.user.js) on branch `Morrakiu-TCM-Beta`
 
@@ -84,7 +84,7 @@ Torn's scripting rule, on the rules page and in bogie's 26 January 2026 clarific
 
 `dashboard/` is a static page. It has no server. The Torn API key and GitHub token stay in the browser and are sent only to `api.torn.com`, `api.github.com`, and, for a truncated gist file, `gist.githubusercontent.com`. The page never calls `www.torn.com` for trains, position changes, or other company actions. Those stay in the userscript, one press at a time. The dashboard links to the company page instead.
 
-Open `dashboard/index.html` locally, or turn on GitHub Pages for this repository: Settings → Pages → deploy from branch `Morrakiu-TCM-Beta` → folder `/ (root)`. The page is then `https://morrakiu.github.io/torn-company-manager/dashboard/`. Pages was not enabled from this change, so that URL is not live until the repository setting is saved.
+Open `dashboard/index.html` locally, or use the published page. GitHub Pages for this repository deploys branch `Morrakiu-TCM-Beta` from `/ (root)`, so the page is `https://morrakiu.github.io/torn-company-manager/dashboard/`. The floating panel's Dashboard button opens that address. Settings can replace it with another https URL. The button does not call Torn and does not put the API key or token in the address.
 
 Use the same private gist id as the script. The dashboard is its own device (`tcm-j-<id>.json`) and uses the same schema 2 journal, Lamport order, and conflict list. Lifetime trains are not stuffed into that journal. They are stored in `tcm-life-<device>.json`, split into `tcm-life-<device>-pN.json` after 1,800 rows. Older script versions do not read or delete those files. 11.2.0 reads them, merges by log id, and adds trains it has already imported. The lifetime file does not change the train count in the journal. 11.2.0's first gist sync could, because it treated every journal field this browser had not loaded as a delete. That removed train rows and also contract fields such as the employee, price, preferred stat, and totals, while a payment path that was still present kept the card on screen with the name missing. 11.2.1 stopped new deletes and put train rows back. It does not repair contract fields, and that repair is not marked done. 11.2.3 puts back every other field too, including contracts, settings, and rotation, when the deleting device never wrote that field. A device that already synced on 11.2.1 still does this on the next open. The open tab refreshes after the restore. On sync, the script or the dashboard writes a `tcm-backup-` file first, then appends those restores. A delete by the device that wrote the field is kept. A missing contract name is shown as the employee name, the employee id, or `Contract` plus the id. It is never the word "undefined".
 
@@ -117,6 +117,7 @@ node tools/tcm-dashboard-test.js
 node tools/tcm-cache-test.js
 node tools/tcm-autosync-test.js
 node tools/tcm-speed-test.js
+node tools/tcm-dashboard-link-test.js
 node tools/build-min-userscript.js
 ```
 

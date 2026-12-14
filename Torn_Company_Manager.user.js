@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TCM
 // @namespace    TCM
-// @version      11.2.6-beta
+// @version      11.2.7-beta
 // @charset      utf-8
 // @description  Decision-support dashboard for Torn City company directors. Financial tracking, employee effectiveness, training rotation, promotion projections, and recommendations. Company contract steps take one click per move, train, or restore.
 // @author       Morrakiu
@@ -506,10 +506,11 @@
 
 
     const TCM = {
-        VERSION: '11.2.6-beta',
+        VERSION: '11.2.7-beta',
         NS: 'TCM_v2_',
         API_BASE: 'https://api.torn.com',
         API_RATE_LIMIT_MS: 1000,
+        DASHBOARD_URL: 'https://morrakiu.github.io/torn-company-manager/dashboard/',
         ICON_REGISTRY_KEY: 'tcm_icon_registry',
         ICON_SIZE: 38,
         ICON_GAP: 6,
@@ -7070,13 +7071,16 @@ display: flex;
 align-items: center;
 justify-content: space-between;
 background: #2c2c2c;
-padding: 0 12px;
-height: 44px;
+padding: 6px 12px;
+min-height: 44px;
+height: auto;
 border-bottom: 1px solid #2a2a2a;
 cursor: grab;
 flex-shrink: 0;
 position: relative;
 user-select: none;
+gap: 8px;
+flex-wrap: wrap;
 }
 #tcm-titlebar::after {
 content: '';
@@ -7111,6 +7115,8 @@ text-transform: none;
 display: flex;
 gap: 4px;
 align-items: center;
+flex-wrap: wrap;
+justify-content: flex-end;
 }
 .tcm-ctrl-btn {
 background: rgba(255,255,255,0.02);
@@ -7845,7 +7851,8 @@ const preferredY = Math.min(s.iconY || 200, window.innerHeight - TCM.ICON_SIZE -
 <span class="tcm-version">v${TCM.VERSION}</span>
 </div>
 <div id="tcm-controls">
-<button class="tcm-ctrl-btn" id="tcm-btn-refresh" title="Refresh data">&#x21BB;</button>
+<button class="tcm-ctrl-btn" id="tcm-btn-dashboard" type="button" title="Open dashboard" aria-label="Open dashboard">&#x25A6;</button>
+<button class="tcm-ctrl-btn" id="tcm-btn-refresh" title="Refresh data" aria-label="Refresh data">&#x21BB;</button>
 <button class="tcm-ctrl-btn ${s.pinned ? 'active' : ''}" id="tcm-btn-pin" title="Pin (disable drag)">&#x1F4CC;</button>
 <button class="tcm-ctrl-btn" id="tcm-btn-settings" title="Settings">&#x2699;</button>
 <button class="tcm-ctrl-btn" id="tcm-btn-theme" title="Toggle light/dark mode">&#x263C;</button>
@@ -7956,6 +7963,11 @@ training: [
             this._renderSubTabs('management', 'overview');
 
 
+            wrap.querySelector('#tcm-btn-dashboard').addEventListener('click', () => {
+                const settings = Storage.getSettings() || {};
+                const gist = (typeof GistSync !== 'undefined' && GistSync.getCfg) ? (GistSync.getCfg() || {}) : {};
+                _tcmOpenDashboard(settings.dashboardUrl, [Storage.getApiKey(), gist.token, _tcmGmGet(TCM.NS + 'apiKey', '')]);
+            });
             wrap.querySelector('#tcm-btn-refresh').addEventListener('click', () => {
                 App.refresh(false).finally(() => App._startCountdown());
             });
@@ -16750,6 +16762,18 @@ const _done = (_pLog[c.buyerEmpId] || []).filter(e => {
                     <button class="tcm-btn" id="tcm-rate-limit-save">Save</button>
                 </div>
                 <hr class="tcm-divider">
+                <div class="tcm-section-label">Dashboard</div>
+                <div class="tcm-notice" style="font-size:11px;">
+                    The header button opens this https address in a new tab. Leave it blank to use the default. The API key and GitHub token are never added to the address.
+                </div>
+                <div style="display:flex;align-items:center;gap:8px;margin-bottom:12px;flex-wrap:wrap;">
+                    <input class="tcm-input" id="tcm-dashboard-url" type="url" inputmode="url" autocomplete="off"
+                        placeholder="${TCM.DASHBOARD_URL}"
+                        value="${String(s.dashboardUrl || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')}"
+                        style="flex:1;min-width:180px;background:#0d1117;border:1px solid #374151;border-radius:3px;color:#ddd;padding:4px 6px;font-size:12px;" />
+                    <button class="tcm-btn" id="tcm-dashboard-url-save" type="button">Save</button>
+                </div>
+                <hr class="tcm-divider">
                 <div class="tcm-section-label">Page Restriction</div>
                 <div class="tcm-notice" style="font-size:11px;">
                     Controls which pages TCM loads on. "Company Only" limits it to companies.php and jobs.php. Reload the page after changing.
@@ -17158,6 +17182,19 @@ try { localStorage.removeItem('TCM_snapshots_mirror'); } catch(e) {}
                     }
                 };
                 reader.readAsText(file);
+            });
+tcmById('tcm-dashboard-url-save')?.addEventListener('click', () => {
+                const sUrl = Storage.getSettings();
+                const raw = tcmById('tcm-dashboard-url')?.value || '';
+                const next = _tcmDashboardUrl(raw, []);
+                if (String(raw).trim() && !next) {
+                    alert('Dashboard address must be an https URL with no key or token.');
+                    return;
+                }
+                sUrl.dashboardUrl = next || '';
+                Storage.saveSettings(sUrl);
+                const btn = tcmById('tcm-dashboard-url-save');
+                if (btn) { btn.textContent = '✓ Saved'; setTimeout(() => { btn.textContent = 'Save'; }, 1500); }
             });
 tcmById('tcm-rate-limit-save')?.addEventListener('click', () => {
                 const s2r = Storage.getSettings();
@@ -20649,8 +20686,9 @@ App._startCountdown();
             .tcm-card-header { font-size: 11px !important; }
             select, select.tcm-input { font-size: 12px !important; min-height: 30px; }
             table td, table th { font-size: 11px !important; padding: 4px 3px !important; }
-            #tcm-titlebar { height: 46px !important; }
-            .tcm-ctrl-btn { padding: 6px 10px !important; font-size: 13px !important; min-width: 32px; min-height: 32px; }
+            #tcm-titlebar { height: auto !important; min-height: 46px !important; flex-wrap: wrap !important; }
+            #tcm-controls { flex-wrap: wrap !important; }
+            .tcm-ctrl-btn { padding: 6px 8px !important; font-size: 13px !important; min-width: 32px; min-height: 32px; }
             #tcm-resize-handle {
                 width: 100% !important;
                 height: 28px !important;
@@ -23405,6 +23443,38 @@ const trainNextBtn = tcmById('tcm-train-next-btn');
             tcmShowBootError(err);
         }
     }
+    function _tcmDashboardUrl(raw, secrets) {
+        const fallback = TCM.DASHBOARD_URL;
+        const text = String(raw == null ? '' : raw).trim();
+        if (!text) return fallback;
+        let parsed = null;
+        try { parsed = new URL(text); } catch (e) { return null; }
+        if (parsed.protocol !== 'https:') return null;
+        parsed.search = '';
+        parsed.hash = '';
+        parsed.username = '';
+        parsed.password = '';
+        const built = parsed.toString();
+        const banned = (secrets || []).filter(s => s && String(s).length > 6);
+        if (banned.some(s => text.indexOf(String(s)) >= 0 || built.indexOf(String(s)) >= 0)) return null;
+        return built;
+    }
+    function _tcmOpenDashboard(raw, secrets) {
+        const safe = _tcmDashboardUrl(raw, secrets) || TCM.DASHBOARD_URL;
+        let opened = null;
+        try { opened = window.open(safe, '_blank', 'noopener,noreferrer'); } catch (e) { opened = null; }
+        if (opened) return { url: safe, via: 'window' };
+        const a = document.createElement('a');
+        a.href = safe;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.setAttribute('aria-hidden', 'true');
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        return { url: safe, via: 'anchor' };
+    }
+
     if (typeof window !== 'undefined' && window.__TCM_TEST_HOOKS) {
         window.__TCM_TEST_HOOKS.decodeApiMaterial = _tcmDecodeApiMaterial;
         window.__TCM_TEST_HOOKS.classifyApiFailure = _tcmClassifyApiFailure;
@@ -23418,6 +23488,9 @@ const trainNextBtn = tcmById('tcm-train-next-btn');
         window.__TCM_TEST_HOOKS.ContractStatRun = ContractStatRun;
         window.__TCM_TEST_HOOKS.UI = UI;
         window.__TCM_TEST_HOOKS.Storage = Storage;
+        window.__TCM_TEST_HOOKS.dashboardUrl = _tcmDashboardUrl;
+        window.__TCM_TEST_HOOKS.openDashboard = _tcmOpenDashboard;
+        window.__TCM_TEST_HOOKS.defaultDashboardUrl = TCM.DASHBOARD_URL;
     }
     tcmBoot();
 
