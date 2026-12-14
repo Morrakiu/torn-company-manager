@@ -1,0 +1,10 @@
+{
+  "name": "TCM Dashboard",
+  "short_name": "TCM",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0d1117",
+  "theme_color": "#0d1117",
+  "description": "Local company dashboard. Torn and GitHub API only."
+}

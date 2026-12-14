@@ -18,14 +18,37 @@
         if (code === -2 || code === -3 || code === 0) return { kind: 'retry', message: 'Torn did not answer. The key was not changed.' };
         return { kind: 'retry', message: (err && (err.msg || err.message)) || 'Torn API error. The key was not changed.' };
     }
+    function createBudget(opts) {
+        opts = opts || {};
+        const limit = Math.max(1, Number(opts.limit) || 40);
+        const windowMs = Math.max(1000, Number(opts.windowMs) || 60000);
+        const stamps = [];
+        function waitMs(now) {
+            const t = now == null ? Date.now() : now;
+            while (stamps.length && t - stamps[0] >= windowMs) stamps.shift();
+            if (stamps.length < limit) return 0;
+            return windowMs - (t - stamps[0]);
+        }
+        function take(now) {
+            const wait = waitMs(now);
+            if (wait > 0) return wait;
+            stamps.push(now == null ? Date.now() : now);
+            return 0;
+        }
+        return { waitMs: waitMs, take: take, limit: limit, size: function () { return stamps.length; } };
+    }
     function create(opts) {
         opts = opts || {};
         const fetchImpl = opts.fetch || (typeof fetch === 'function' ? fetch : null);
-        const gap = Math.max(250, Number(opts.minGapMs) || 1100);
+        const gap = Math.max(0, Number(opts.minGapMs != null ? opts.minGapMs : 1500));
+        const budget = opts.budget || createBudget({ limit: opts.budgetPerMin || 40, windowMs: opts.budgetWindowMs || 60000 });
         let last = 0;
         let chain = Promise.resolve();
         async function once(url, attempt) {
             const safe = assertApi(url);
+            const budgetWait = budget.waitMs();
+            if (budgetWait) await new Promise(r => setTimeout(r, budgetWait));
+            budget.take();
             const wait = Math.max(0, gap - (Date.now() - last));
             if (wait) await new Promise(r => setTimeout(r, wait));
             last = Date.now();
@@ -51,7 +74,7 @@
             chain = run.catch(() => {});
             return run;
         }
-        return { call: call, assertApi: assertApi, classify: classify };
+        return { call: call, assertApi: assertApi, classify: classify, budget: budget };
     }
-    return { create: create, assertApi: assertApi, classify: classify, HOST: HOST };
+    return { create: create, createBudget: createBudget, assertApi: assertApi, classify: classify, HOST: HOST };
 });

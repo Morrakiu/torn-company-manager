@@ -1,7 +1,7 @@
 (function () {
     const J = window.TCMJournal;
     const Life = window.TCMLife;
-    const Torn = window.TCMTorn.create({ minGapMs: 1100 });
+    const Torn = window.TCMTorn.create({ minGapMs: 1500, budgetPerMin: 40 });
     const Sync = window.TCMSync.create({ journal: J, fetch: fetch });
     const Coverage = window.TCMCoverage;
     const Cache = window.TCMCache.create();
@@ -90,12 +90,25 @@
     function el(html) { const d = document.createElement('div'); d.innerHTML = html; return d; }
     function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
 
+    function paintPill() {
+        const el = document.getElementById('sync-pill');
+        if (!el) return;
+        const s = state.syncState;
+        if (!s) { el.textContent = 'Not synced'; return; }
+        if (s.kind === 'syncing') el.textContent = 'Syncing';
+        else if (s.kind === 'offline') el.textContent = 'Offline';
+        else if (s.kind === 'error') el.textContent = 'Sync error';
+        else if (s.kind === 'paused') el.textContent = 'Paused';
+        else if (s.kind === 'off') el.textContent = 'Auto-sync off';
+        else if (s.kind === 'backoff') el.textContent = 'Waiting';
+        else el.textContent = 'Synced ' + new Date(s.at || Date.now()).toLocaleTimeString();
+    }
     function nav() {
         const cur = location.hash.replace('#', '') || 'overview';
         document.getElementById('nav').innerHTML = VIEWS.map(v =>
             '<a href="#' + v + '"' + (v === cur ? ' class="on"' : '') + '>' + v + '</a>'
         ).join('');
-        document.getElementById('sync-pill').textContent = state.status || (vaultGet('gistId') ? 'Gist ready' : 'No gist');
+        paintPill();
     }
 
     function overview() {
@@ -226,6 +239,9 @@
             '<div class="row"><label>GitHub token <input id="gh-token" type="password" autocomplete="off" value="' + esc(vaultGet('ghToken')) + '"></label></div>' +
             '<div class="row"><label>Gist id <input id="gist-id" type="text" value="' + esc(vaultGet('gistId')) + '"></label></div>' +
             '<div class="row"><button class="primary" id="save-secrets">Save locally</button><button id="load-company">Load company</button></div>' +
+            '<div class="row"><label><input id="auto-sync" type="checkbox"' + (vaultGet('autoSync') === '0' ? '' : ' checked') + '> Auto-sync</label>' +
+            '<label>Every <select id="auto-interval"><option value="1">1 min</option><option value="3">3 min</option><option value="5">5 min</option><option value="10">10 min</option></select></label>' +
+            '<button id="save-auto">Save auto-sync</button></div>' +
             '<p class="notice">User log access is required for lifetime history. A company-only key can still load the overview. <span class="err" id="set-err"></span></p>' +
             '<h3>Not in this dashboard</h3><ul class="notice">' +
             '<li>Quick Train, Train Next, Stat Rotation, and contract step clicks. Those change Torn and stay in the userscript, one press per request.</li>' +
@@ -258,6 +274,19 @@
             state.status = 'Saved in this browser';
             render();
         };
+        const saveAuto = document.getElementById('save-auto');
+        if (saveAuto) saveAuto.onclick = () => {
+            const box = document.getElementById('auto-sync');
+            const sel = document.getElementById('auto-interval');
+            vaultSet('autoSync', box && box.checked ? '1' : '0');
+            vaultSet('autoInterval', sel ? sel.value : '3');
+            state.status = 'Auto-sync saved on this device';
+            if (vaultGet('autoSync') === '0') { state.syncState = { kind: 'off', at: Date.now() }; Auto.stop(); }
+            else Auto.start();
+            render();
+        };
+        const sel = document.getElementById('auto-interval');
+        if (sel) sel.value = vaultGet('autoInterval') || '3';
         const load = document.getElementById('load-company');
         if (load) load.onclick = () => loadCompany().catch(showFail);
         const pull = document.getElementById('pull-life');
@@ -273,7 +302,7 @@
         const filter = document.getElementById('apply-filter');
         if (filter) filter.onclick = render;
         const sync = document.getElementById('sync-now');
-        if (sync) sync.onclick = () => syncGist().catch(showFail);
+        if (sync) sync.onclick = () => Auto.once('manual', true).catch(showFail);
         const revs = document.getElementById('list-revs');
         if (revs) revs.onclick = () => listHistory().catch(showFail);
         document.querySelectorAll('[data-sale]').forEach(btn => {
@@ -286,12 +315,15 @@
         state.status = info.kind;
         render();
     }
-    async function loadCompany() {
+    async function loadCompany(opts) {
+        opts = opts || {};
         const key = vaultGet('apiKey');
-        if (!key) { state.error = 'Add a Torn API key first. It stays in this browser.'; render(); return; }
+        if (!key) {
+            if (!opts.quiet) { state.error = 'Add a Torn API key first. It stays in this browser.'; render(); }
+            return;
+        }
         state.error = '';
-        state.status = 'Loading company…';
-        render();
+        if (!opts.quiet) { state.status = 'Loading company…'; render(); }
         const attempts = ['profile,employees,detailed,stock,news', 'profile,employees', 'profile'];
         let last = null;
         for (let i = 0; i < attempts.length; i++) {
@@ -303,8 +335,8 @@
                 state.snapshots = (state.snapshots || []).concat([snap]).slice(-120);
                 state.status = 'Company loaded';
                 state.error = '';
-                location.hash = '#overview';
-                render();
+                saveLife();
+                if (!opts.quiet) { location.hash = '#overview'; render(); }
                 return;
             } catch (e) {
                 last = e;
@@ -314,25 +346,27 @@
         }
         throw last || { code: 16, message: 'Access level too low' };
     }
-    async function pullLifetime() {
+    async function pullLifetime(opts) {
+        opts = opts || {};
         const key = vaultGet('apiKey');
-        if (!key) throw { code: 1, message: 'No API key.' };
+        if (!key) { if (opts.quiet) return 0; throw { code: 1, message: 'No API key.' }; }
         const owner = await keyOwner(key);
-        state.status = 'Reading user log 6263…';
-        render();
+        if (!opts.quiet) { state.status = 'Reading user log 6263…'; render(); }
         const now = Math.floor(Date.now() / 1000);
         const jobs = Coverage.planLogJobs(state.coverage, now, 86400);
         let pages = 0;
-        for (let j = 0; j < jobs.length; j++) pages += await pageLogJob(key, owner, jobs[j]);
+        const cap = opts.pageLimit || 500;
+        for (let j = 0; j < jobs.length && pages < cap; j++) pages += await pageLogJob(key, owner, jobs[j], cap - pages);
         state.cursor = { complete: !state.coverage || !state.coverage.open, newest: now, pages: pages };
         vaultSet('cursor', JSON.stringify(state.cursor));
         saveLife();
         state.status = 'Lifetime log updated (' + pages + ' pages)';
         state.error = '';
         await pushLife().catch(() => {});
-        render();
+        if (!opts.quiet) render();
+        return pages;
     }
-    async function pageLogJob(key, owner, job) {
+    async function pageLogJob(key, owner, job, pageLimit) {
         let toTs = job.cursorTo == null ? job.to : job.cursorTo;
         let nano = job.nanostamp || '';
         let pages = 0;
@@ -365,6 +399,7 @@
             state.coverage = Coverage.noteCoverage(state.coverage, job, { interrupted: true, oldest: oldest, cursorTo: toTs, nanostamp: nano, newest: job.to });
             saveLife();
             state.status = 'Log page ' + pages + ' (' + job.reason + ')';
+            if (pageLimit && pages >= pageLimit) break;
         }
         return pages;
     }
@@ -377,15 +412,16 @@
         if (name) vaultSet('ownerName', name);
         return { id: id, name: name };
     }
-    async function resolveNames() {
+    async function resolveNames(opts) {
+        opts = opts || {};
         const key = vaultGet('apiKey');
-        if (!key) throw { code: 1, message: 'No API key.' };
+        if (!key) { if (opts.quiet) return; throw { code: 1, message: 'No API key.' }; }
+        const cap = opts.limit == null ? 40 : opts.limit;
         const roster = {};
         employees().forEach(e => { if (e.name) { Life.rememberName(state.names, String(e.id), e.name, ''); roster[String(e.id)] = e; } });
         const need = Life.missingNameIds(state.life, state.names, roster);
-        state.status = 'Looking up ' + Math.min(need.length, 40) + ' names';
-        render();
-        for (let i = 0; i < need.length && i < 40; i++) {
+        if (!opts.quiet) { state.status = 'Looking up ' + Math.min(need.length, cap) + ' names'; render(); }
+        for (let i = 0; i < need.length && i < cap; i++) {
             try {
                 const data = await Torn.call('https://api.torn.com/user/' + encodeURIComponent(need[i]) + '?selections=profile&key=' + encodeURIComponent(key));
                 const found = Life.nameFromProfile(data);
@@ -398,7 +434,7 @@
         state.status = 'Names updated';
         state.error = '';
         await pushLife().catch(() => {});
-        render();
+        if (!opts.quiet) render();
     }
     function setPreferred(id, stat) {
         const path = 'sale/' + J.enc(id) + '/f/' + J.enc('preferredStat');
@@ -411,12 +447,17 @@
         state.flat = next;
         saveJournal();
         state.status = 'Preferred stat saved locally. Sync to publish.';
+        Auto.schedulePush();
         render();
     }
-    async function syncGist() {
+    async function syncGist(opts) {
+        opts = opts || {};
         const token = vaultGet('ghToken');
         const gistId = vaultGet('gistId');
-        if (!token || !gistId) { state.error = 'Add a GitHub token and gist id. They stay in this browser.'; render(); return; }
+        if (!token || !gistId) {
+            if (!opts.quiet) { state.error = 'Add a GitHub token and gist id. They stay in this browser.'; render(); }
+            return;
+        }
         state.status = 'Reading gist…';
         const remote = await Sync.readChanged(token, gistId, state.gistFiles);
         const merged = Sync.integrate(state.journal, remote.files);
@@ -453,7 +494,20 @@
         await pushLife();
         state.status = 'Synced';
         state.error = '';
-        render();
+        if (!opts.quiet) render();
+        else paintPill();
+    }
+    async function autoCycle() {
+        await Cache.save(bundle());
+        if (vaultGet('ghToken') && vaultGet('gistId')) await syncGist({ quiet: true });
+        if (!vaultGet('apiKey')) return;
+        try { await loadCompany({ quiet: true }); }
+        catch (e) {
+            const code = Number(e && e.code);
+            if (code === 5 || code === -2 || code === -1 || code === 0) throw e;
+        }
+        await pullLifetime({ quiet: true, pageLimit: 5 });
+        await resolveNames({ quiet: true, limit: 3 });
     }
     function countsFromFiles(files) {
         const parsed = Sync.parseFiles(files);
@@ -565,16 +619,49 @@
         render();
     }
 
+    const channel = (typeof BroadcastChannel === 'function') ? new BroadcastChannel('tcm-dash') : null;
+    const Auto = window.TCMAutoSync.create({
+        intervalMs: function () { return (Number(vaultGet('autoInterval')) || 3) * 60000; },
+        pushDelayMs: 5000,
+        enabled: function () { return vaultGet('autoSync') !== '0'; },
+        visible: function () { return document.visibilityState !== 'hidden'; },
+        online: function () { return navigator.onLine !== false; },
+        locks: (typeof navigator !== 'undefined' && navigator.locks) ? navigator.locks : null,
+        channel: channel,
+        onPeer: function () {
+            Cache.load().then(function (saved) {
+                if (!saved) return;
+                applyBundle(saved);
+                if (!state.journal) state.journal = J.emptyJournal(deviceId());
+                render();
+            }).catch(function () {});
+        },
+        onStatus: function (row) { state.syncState = row; paintPill(); },
+        run: function () { return autoCycle(); }
+    });
+
     loadLocal();
     window.addEventListener('hashchange', render);
+    window.addEventListener('focus', function () { Auto.kick('focus'); });
+    window.addEventListener('online', function () { Auto.kick('online'); });
+    document.addEventListener('visibilitychange', function () {
+        if (document.visibilityState === 'hidden') Auto.stop();
+        else { Auto.kick('visible'); Auto.arm(); }
+    });
     render();
     Cache.persist().catch(() => {});
     Cache.load().then(saved => {
-        if (!saved) return;
-        const has = saved.company || (saved.journal && saved.flat && Object.keys(saved.flat).length) || Object.keys(saved.life || {}).length;
-        if (!has) return;
-        applyBundle(saved);
-        if (!state.journal) state.journal = J.emptyJournal(deviceId());
-        render();
-    }).catch(() => {});
+        if (saved) {
+            const has = saved.company || (saved.journal && saved.flat && Object.keys(saved.flat).length) || Object.keys(saved.life || {}).length;
+            if (has) {
+                applyBundle(saved);
+                if (!state.journal) state.journal = J.emptyJournal(deviceId());
+                render();
+            }
+        }
+        Auto.start();
+    }).catch(() => { Auto.start(); });
+    if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('sw.js').catch(() => {});
+    }
 })();
