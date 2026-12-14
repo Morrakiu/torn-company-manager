@@ -135,5 +135,95 @@ dup['log/100/b'] = { name: 'JT100', _logId: 'L1', ts: 2 };
 dup['log/100/c'] = { name: 'JT100', _logId: 'L2', ts: 3 };
 assert.strictEqual(Repair.trainCounts(dup).find(row => row.empId === '100').trains, 2);
 
+const contract = {
+    id: '1731900000000',
+    buyerName: 'Alex',
+    buyerEmpId: '100',
+    openEnded: true,
+    isFree: false,
+    freeTrains: 0,
+    totalTrains: 0,
+    pricePerTrain: 500000,
+    dailyReservation: 3,
+    startDate: '2026-11-01',
+    notes: '',
+    payStatus: 'partial',
+    prepaidAmount: 23400000,
+    payments: [{ id: 'p_20261118', amount: 23400000, date: '2026-11-18', note: 'Initial payment', ts: 1731900000000 }],
+    active: true,
+    preferredStat: 'man'
+};
+const contractFlat = S.flatten({
+    trained_log: { '100': [{ date: '2026-11-18', ts: 1, name: 'Alex', _logId: 'L9' }] },
+    train_sales: [contract],
+    settings: { theme: 'dark' },
+    rotation: { queue: ['100'], pointer: 0, excluded: [], startDate: '2026-11-01', joinDates: {}, resetDates: {} }
+});
+function journalFromFlat(deviceId, flat) {
+    return S.append(S.emptyJournal(deviceId), Object.keys(flat).sort().map(path => ({ path: path, op: 'set', value: flat[path] })));
+}
+let contractWriter = journalFromFlat('writer11', contractFlat);
+let contractWiper = S.observe(S.emptyJournal('wiper222'), [contractWriter]);
+contractWiper = S.append(contractWiper, Object.keys(contractFlat).filter(path => path.indexOf('/p/') < 0).map(path => ({ path: path, op: 'del' })));
+const wipedFlat = S.fold([], [contractWriter, contractWiper]).flat;
+const payPath = Object.keys(wipedFlat).find(path => path.indexOf('/p/') > 0);
+assert.ok(payPath, 'the payment path survives when only other fields were deleted');
+assert.strictEqual(wipedFlat[payPath].amount, 23400000);
+assert.strictEqual(wipedFlat[payPath].date, '2026-11-18');
+assert.ok(!Object.keys(wipedFlat).some(path => path.indexOf('buyerName') >= 0));
+assert.ok(!Object.keys(wipedFlat).some(path => path.indexOf('pricePerTrain') >= 0));
+assert.ok(!Object.keys(wipedFlat).some(path => path.indexOf('preferredStat') >= 0));
+const stub = S.unflatten(wipedFlat).train_sales[0];
+assert.strictEqual(hooks.Storage.isOpenEndedContract(stub), true);
+assert.strictEqual(stub.payments[0].amount, 23400000);
+assert.strictEqual(hooks.Storage.contractPartyLabel(stub, {}), 'Contract ' + stub.id);
+assert.ok(hooks.Storage.contractPartyLabel(stub, {}).indexOf('undefined') < 0);
+assert.strictEqual(hooks.Storage.contractPartyLabel({ id: '1', buyerName: 'undefined', buyerEmpId: '100' }, { '100': { name: 'Roster' } }), 'Roster');
+const contractRestores = S.suspiciousLogRestores([contractWriter, contractWiper]);
+assert.ok(contractRestores.some(op => op.path.indexOf('buyerName') >= 0 && op.value === 'Alex'));
+assert.ok(contractRestores.some(op => op.path.indexOf('pricePerTrain') >= 0 && op.value === 500000));
+assert.ok(contractRestores.some(op => op.path.indexOf('preferredStat') >= 0 && op.value === 'man'));
+assert.ok(contractRestores.some(op => op.path.indexOf('totalTrains') >= 0 && op.value === 0));
+assert.ok(contractRestores.some(op => op.path.indexOf('isFree') >= 0 && op.value === false));
+assert.ok(contractRestores.some(op => op.path.indexOf('notes') >= 0 && op.value === ''));
+assert.ok(contractRestores.some(op => op.path.indexOf('log/') === 0));
+assert.ok(contractRestores.some(op => op.path.indexOf('set/') === 0 && op.value === 'dark'));
+assert.ok(!contractRestores.some(op => op.path === payPath), 'a surviving payment is not rewritten');
+const dashRestores = Repair.suspiciousLogRestores(J, [contractWriter, contractWiper]);
+assert.strictEqual(dashRestores.length, contractRestores.length);
+let healer = S.observe(S.emptyJournal('healer33'), [contractWriter, contractWiper]);
+healer = S.append(healer, contractRestores);
+const healed = S.unflatten(S.fold([], [contractWriter, contractWiper, healer]).flat);
+const healedSale = healed.train_sales[0];
+assert.strictEqual(healedSale.buyerName, 'Alex');
+assert.strictEqual(healedSale.buyerEmpId, '100');
+assert.strictEqual(healedSale.openEnded, true);
+assert.strictEqual(healedSale.totalTrains, 0);
+assert.strictEqual(healedSale.isFree, false);
+assert.strictEqual(healedSale.pricePerTrain, 500000);
+assert.strictEqual(healedSale.preferredStat, 'man');
+assert.strictEqual(healedSale.dailyReservation, 3);
+assert.strictEqual(healedSale.payments.length, 1);
+assert.strictEqual(healedSale.payments[0].amount, 23400000);
+assert.strictEqual(healedSale.payments[0].date, '2026-11-18');
+assert.strictEqual(healed.settings.theme, 'dark');
+assert.strictEqual(healed.trained_log['100'][0]._logId, 'L9');
+assert.strictEqual(hooks.Storage.contractPartyLabel(healedSale, {}), 'Alex');
+const namePath = Object.keys(contractFlat).find(path => path.indexOf('buyerName') >= 0);
+let ownerDelContract = S.append(journalFromFlat('writer11', contractFlat), [{ path: namePath, op: 'del' }]);
+assert.ok(!S.suspiciousLogRestores([ownerDelContract]).some(op => op.path === namePath), 'the device that wrote a contract field may delete it');
+let wipeAll = S.observe(S.emptyJournal('wiper222'), [contractWriter]);
+wipeAll = S.append(wipeAll, Object.keys(contractFlat).map(path => ({ path: path, op: 'del' })));
+let healerAll = S.observe(S.emptyJournal('healer33'), [contractWriter, wipeAll]);
+healerAll = S.append(healerAll, S.suspiciousLogRestores([contractWriter, wipeAll]));
+const fullSale = S.unflatten(S.fold([], [contractWriter, wipeAll, healerAll]).flat).train_sales[0];
+assert.strictEqual(fullSale.buyerName, 'Alex');
+assert.strictEqual(fullSale.payments[0].amount, 23400000);
+const baseOnly = { schema: 2, kind: 'base', legacyHash: 'h-contract', flat: { 'set/theme': 'dark' } };
+let baseWiper = S.append(S.emptyJournal('wiper222'), [{ path: 'set/theme', op: 'del' }]);
+const baseRestore = S.suspiciousLogRestores([baseWiper], [baseOnly]);
+assert.strictEqual(baseRestore.length, 1);
+assert.strictEqual(baseRestore[0].value, 'dark');
+
 console.log('dashboard: journal, lifetime, and hosts');
 process.exit(0);

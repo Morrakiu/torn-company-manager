@@ -1,26 +1,35 @@
-/* Repair for gist journals. A device that never wrote a train row must not
-   delete it. Counts are unique log ids, not raw row length. */
+/* Repair for gist journals. A device that never wrote a path must not delete it.
+   Counts are unique log ids, not raw row length. */
 (function (root, factory) {
     const api = factory();
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
     else root.TCMRepair = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
-    function suspiciousLogRestores(J, journals) {
+    function suspiciousLogRestores(J, journals, bases) {
         const byPath = new Map();
-        (journals || []).forEach(j => {
-            ((j && j.ops) || []).forEach(op => {
-                if (!op || !op.path || String(op.path).indexOf('log/') !== 0) return;
-                if (!byPath.has(op.path)) byPath.set(op.path, []);
-                byPath.get(op.path).push(op);
+        const add = (op) => {
+            if (!op || !op.path) return;
+            if (!byPath.has(op.path)) byPath.set(op.path, []);
+            byPath.get(op.path).push(op);
+        };
+        (bases || []).forEach(b => {
+            if (!b || !b.flat || !b.legacyHash) return;
+            Object.keys(b.flat).forEach(path => {
+                add({
+                    id: 'base:' + b.legacyHash + ':' + path,
+                    seq: 0, lamport: 0, device: 'base:' + b.legacyHash, seen: {},
+                    path: path, op: 'set', value: b.flat[path]
+                });
             });
         });
+        (journals || []).forEach(j => { ((j && j.ops) || []).forEach(add); });
         const restores = [];
         for (const [path, ops] of byPath) {
             const maxes = J.maximal(ops).sort(J.cmp);
             const winner = maxes[maxes.length - 1];
             if (!winner || winner.op !== 'del') continue;
             if (ops.some(op => op.device === winner.device && op.op !== 'del')) continue;
-            const sets = ops.filter(op => op.op !== 'del' && op.value);
+            const sets = ops.filter(op => op.op !== 'del');
             if (!sets.length) continue;
             sets.sort(J.cmp);
             restores.push({ path: path, op: 'set', value: J.clone(sets[sets.length - 1].value) });

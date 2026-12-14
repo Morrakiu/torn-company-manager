@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TCM
 // @namespace    TCM
-// @version      11.2.1-beta
+// @version      11.2.2-beta
 // @charset      utf-8
 // @description  Decision-support dashboard for Torn City company directors. Financial tracking, employee effectiveness, training rotation, promotion projections, and recommendations. Company contract steps take one click per move, train, or restore.
 // @author       Morrakiu
@@ -506,7 +506,7 @@
 
 
     const TCM = {
-        VERSION: '11.2.1-beta',
+        VERSION: '11.2.2-beta',
         NS: 'TCM_v2_',
         API_BASE: 'https://api.torn.com',
         API_RATE_LIMIT_MS: 1000,
@@ -1722,6 +1722,21 @@ getTodayTrained() {
             const t = Number(c.totalTrains);
             return !(t > 0);
         },
+        contractPartyLabel(c, employees) {
+            const bad = (v) => {
+                if (v == null) return true;
+                const s = String(v).trim();
+                return !s || s === 'undefined' || s === 'null';
+            };
+            if (!c) return 'Unknown employee';
+            const id = c.buyerEmpId;
+            const roster = (!bad(id) && employees && employees[id]) ? employees[id].name : '';
+            if (!bad(roster)) return String(roster);
+            if (!bad(c.buyerName)) return String(c.buyerName);
+            if (!bad(id)) return String(id);
+            if (!bad(c.id)) return 'Contract ' + c.id;
+            return 'Unknown employee';
+        },
         /** Complimentary trains — tracked for delivery, $0 on balance / finance. */
         isFreeContract(c) {
             if (!c) return false;
@@ -1891,7 +1906,7 @@ getTodayTrained() {
                     if (trains <= 0) continue;
                     allocs.push({
                         id: c.id,
-                        name: c.buyerName || c.buyerEmpId,
+                        name: this.contractPartyLabel(c),
                         trains,
                         openEnded: this.isOpenEndedContract(c)
                     });
@@ -3841,17 +3856,27 @@ function runCapture() {
             }
             return { flat: flat, conflicts: conflicts };
         },
-        /* A delete of a log row is untrusted when that device never wrote the row.
-           The 11.2.0 dashboard did this by diffing a full remote fold against an empty local copy. */
-        suspiciousLogRestores(journals) {
+        /* A delete is untrusted when that device never wrote the path.
+           The 11.2.0 dashboard did this to trains, contracts, and every other synced field
+           by diffing a full remote fold against an empty local copy. */
+        suspiciousLogRestores(journals, bases) {
             const byPath = new Map();
-            (journals || []).forEach(j => {
-                ((j && j.ops) || []).forEach(op => {
-                    if (!op || !op.path || String(op.path).indexOf('log/') !== 0) return;
-                    if (!byPath.has(op.path)) byPath.set(op.path, []);
-                    byPath.get(op.path).push(op);
+            const add = (op) => {
+                if (!op || !op.path) return;
+                if (!byPath.has(op.path)) byPath.set(op.path, []);
+                byPath.get(op.path).push(op);
+            };
+            (bases || []).forEach(b => {
+                if (!b || !b.flat || !b.legacyHash) return;
+                Object.keys(b.flat).forEach(path => {
+                    add({
+                        id: 'base:' + b.legacyHash + ':' + path,
+                        seq: 0, lamport: 0, device: 'base:' + b.legacyHash, seen: {},
+                        path: path, op: 'set', value: b.flat[path]
+                    });
                 });
             });
+            (journals || []).forEach(j => { ((j && j.ops) || []).forEach(add); });
             const restores = [];
             for (const [path, ops] of byPath) {
                 const maxes = this.maximal(ops).sort((a, b) => this.cmp(a, b));
@@ -3859,7 +3884,7 @@ function runCapture() {
                 if (!winner || winner.op !== 'del') continue;
                 const everSet = ops.some(op => op.device === winner.device && op.op !== 'del');
                 if (everSet) continue;
-                const sets = ops.filter(op => op.op !== 'del' && op.value);
+                const sets = ops.filter(op => op.op !== 'del');
                 if (!sets.length) continue;
                 sets.sort((a, b) => this.cmp(a, b));
                 restores.push({ path: path, op: 'set', value: this.clone(sets[sets.length - 1].value) });
@@ -4449,11 +4474,11 @@ function runCapture() {
             try { Storage.set('gist_open_conflicts', this._conflicts); }
             finally { this._applying = false; }
             if (this._holdPushes) return { held: true };
-            const restores = GistJournal.suspiciousLogRestores(parsed.journals.concat([this._journal]));
+            const restores = GistJournal.suspiciousLogRestores(parsed.journals.concat([this._journal]), remote.bases);
             if (restores.length) {
                 const stamp = new Date().toISOString().replace(/[:.]/g, '-');
                 const backupName = 'tcm-backup-' + stamp + '.json';
-                const snapshot = { at: new Date().toISOString(), note: 'Before restoring train rows deleted by a device that never wrote them', files: {} };
+                const snapshot = { at: new Date().toISOString(), note: 'Before restoring fields deleted by a device that never wrote them', files: {} };
                 Object.keys(files).forEach(name => {
                     if (name.indexOf('tcm-j-') === 0 || name.indexOf('tcm-b-') === 0) snapshot.files[name] = files[name];
                 });
@@ -10374,7 +10399,7 @@ const _scolF = c.isComplete ? '#7eb8ff' : c.isActive ? '#7eb8ff' : '#888';
 const _slblF = Storage.isOpenEndedContract(c)
 ? (c.isActive ? `${c.done} trains · open-ended` : `Closed (${c.done} trains)`)
 : (c.isComplete ? `✓ ${c.done}/${c.totalTrains}` : c.isActive ? `${c.done}/${c.totalTrains} · ${c.remaining} left` : `Closed (${c.done}/${c.totalTrains})`);
-const _enF   = (state.employees?.[c.buyerEmpId]?.name) || c.buyerName || c.buyerEmpId;
+const _enF   = Storage.contractPartyLabel(c, state.employees);
 const _dailyF = c.dailyReservation > 0 ? ` <span style="font-size:10px;color:#f59e0b;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.3);border-radius:2px;padding:1px 4px;">×${c.dailyReservation}/day</span>` : '';
 const _payBadgeF = c.payStatus === 'full'
 ? `<span style="font-size:10px;background:rgba(126,184,255,0.12);border:1px solid rgba(126,184,255,0.3);color:#7eb8ff;border-radius:3px;padding:1px 5px;white-space:nowrap;">💰 Paid in full</span>`
@@ -10525,7 +10550,7 @@ color:#ef4444;border-radius:3px;padding:1px 8px;cursor:pointer;font-size:11px;">
 </div>
 ${recentContracts.map(c => `
 <div style="display:flex;justify-content:space-between;align-items:center;padding:4px 0;border-bottom:1px solid #2a2a2a;gap:6px;">
-<span style="font-size:12px;color:#ddd;font-weight:600;flex:1;">${c.buyerName}</span>
+<span style="font-size:12px;color:#ddd;font-weight:600;flex:1;">${Storage.contractPartyLabel(c, state.employees)}</span>
 <span style="font-size:12px;color:#7eb8ff;font-family:'JetBrains Mono',monospace;">${Calc.fmtCash(c.totalEarned || 0)}</span>
 <span style="font-size:11px;color:#888;">${c.paidAt || '—'}</span>
 <button class="tcm-paid-delete" data-id="${c.id}"
@@ -10881,7 +10906,7 @@ html += `<div style="background:rgba(245,158,11,0.06);border:1px solid rgba(245,
 <div style="font-size:11px;font-weight:700;color:#f59e0b;text-transform:uppercase;letter-spacing:0.06em;margin-bottom:7px;">Contract Status</div>
 ${_allActive.map(c => {
 const _res = c.dailyReservation || 0;
-const _bName = (employees[c.buyerEmpId]?.name) || c.buyerName;
+const _bName = Storage.contractPartyLabel(c, employees);
 const _done2 = (Storage.getTrainedLog()[c.buyerEmpId] || []).filter(e => e.date === _today2 && e.ts).length;
 return `<div style="display:flex;justify-content:space-between;align-items:center;padding:3px 0;border-bottom:1px solid rgba(245,158,11,0.1);">
 <span style="font-size:12px;color:#ddd;font-weight:600;">${_bName}</span>
@@ -11548,7 +11573,7 @@ ${d.dayLabel}<br><span style="font-size:9px;font-weight:400;color:#4b5563;">${d.
 </tr></thead>
 <tbody>
 ${weekBuyerSales.map(c => {
-const empName = employees[c.buyerEmpId]?.name || c.buyerName;
+const empName = Storage.contractPartyLabel(c, employees);
 return `<tr style="border-bottom:1px solid #111827;background:rgba(245,158,11,0.04);">
 <td style="padding:6px 8px 6px 0;color:#f59e0b;font-weight:700;white-space:nowrap;font-size:12px;">
 ${empName} <span style="font-size:9px;background:rgba(245,158,11,0.15);color:#f59e0b;border:1px solid rgba(245,158,11,0.3);border-radius:2px;padding:1px 4px;">CONTRACT</span>
@@ -15675,7 +15700,7 @@ html += `<div class="tcm-notice">No active contracts. Add one below.</div>`;
 activeContracts.forEach(c => {
 const pct    = c.openEnded ? 0 : Math.min(100, c.totalTrains > 0 ? Math.round((c.done / c.totalTrains) * 100) : 0);
 const barCls = pct >= 100 ? '' : pct >= 50 ? 'amber' : 'red';
-const empName = employees[c.buyerEmpId]?.name || c.buyerName;
+const empName = Storage.contractPartyLabel(c, employees);
 html += `<div class="tcm-card" style="margin-bottom:8px;"><div class="tcm-card-body">
 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
 <span style="font-weight:700;color:#7eb8ff;font-size:14px;">${empName}</span>
@@ -15803,7 +15828,7 @@ contractId: a.id
 })).map(a => {
 // Prefer live employee name when we can resolve buyer from contract
 const c = activeContracts.find(x => x.id === a.contractId);
-const nm = c ? (employees[c.buyerEmpId]?.name || c.buyerName || a.name) : a.name;
+const nm = c ? Storage.contractPartyLabel(c, employees) : (a.name && a.name !== 'undefined' ? a.name : 'Unknown employee');
 return { name: nm, trains: a.trains, contractId: a.contractId };
 });
 return {
@@ -15938,7 +15963,7 @@ Partially paid
 if (archivedContracts.length) {
 html += `<div class="tcm-section-label" style="margin-top:8px;">Archived (${archivedContracts.length})</div>`;
 archivedContracts.forEach(c => {
-const empName = employees[c.buyerEmpId]?.name || c.buyerName;
+const empName = Storage.contractPartyLabel(c, employees);
 const isComplete = !c.openEnded && (c.totalTrains || 0) > 0 && c.done >= c.totalTrains;
 const hasPartial = c.done > 0 && (c.openEnded || c.done < (c.totalTrains || 0));
 const borderColor = isComplete ? 'rgba(126,184,255,0.4)' : hasPartial ? 'rgba(245,158,11,0.4)' : 'rgba(239,68,68,0.4)';
@@ -16248,7 +16273,7 @@ const day = (existing && existing.startDate) || new Date().toISOString().slice(0
                     const card = btn.closest('.tcm-card');
                     if (!card) return;
                     const editorHtml = `<div id="${editorId}" style="background:#111827;border:1px solid rgba(245,158,11,0.4);border-radius:6px;padding:14px;margin-top:8px;">
-                        <div style="font-size:12px;font-weight:700;color:#f59e0b;margin-bottom:10px;">✎ Edit Contract — ${c.buyerName}</div>
+                        <div style="font-size:12px;font-weight:700;color:#f59e0b;margin-bottom:10px;">✎ Edit Contract — ${Storage.contractPartyLabel(c, (typeof UI !== 'undefined' && UI.state && UI.state.employees) || {})}</div>
                         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;">
                             <div>
                                 <div style="font-size:11px;color:#9ca3af;margin-bottom:3px;">Total trains</div>
@@ -16435,7 +16460,7 @@ const _done = (_pLog[c.buyerEmpId] || []).filter(e => {
     return true;
 }).length;
         const _earned = _done * c.pricePerTrain;
-        if (!confirm(`Mark ${c.buyerName}'s contract as completed?\n${_done} trains · ${Calc.fmtCash(_earned)} total\nThis will archive the contract and record it in Finance.`)) return;
+        if (!confirm(`Mark ${Storage.contractPartyLabel(c, (UI.state && UI.state.employees) || {})}'s contract as completed?\n${_done} trains · ${Calc.fmtCash(_earned)} total\nThis will archive the contract and record it in Finance.`)) return;
         Storage.savePaidContract({
             id: c.id,
             buyerName: c.buyerName,

@@ -87,7 +87,13 @@
     }
     function contractsView() {
         const sales = contractsFromFlat();
-        const rows = sales.map(c => '<tr><td>' + esc(c.buyerName || c.buyerEmpId || c.id) + '</td><td>' + esc(c.preferredStat || '—') + '</td><td>' +
+        const party = (c) => {
+            const bad = (v) => v == null || String(v).trim() === '' || String(v) === 'undefined' || String(v) === 'null';
+            if (!bad(c.buyerName)) return c.buyerName;
+            if (!bad(c.buyerEmpId)) return String(c.buyerEmpId);
+            return c.id ? ('Contract ' + c.id) : 'Unknown employee';
+        };
+        const rows = sales.map(c => '<tr><td>' + esc(party(c)) + '</td><td>' + esc(c.preferredStat || '—') + '</td><td>' +
             esc(c.dailyReservation || 0) + '</td><td><button data-sale="' + esc(c.id) + '" data-stat="man">MAN</button> <button data-sale="' + esc(c.id) + '" data-stat="int">INT</button> <button data-sale="' + esc(c.id) + '" data-stat="end">END</button> <button data-sale="' + esc(c.id) + '" data-stat="">Clear</button></td></tr>').join('');
         return '<p class="notice">Preferred stat is written into the same gist journal the script reads. It does not move anyone.</p><table><thead><tr><th>Employee</th><th>Stat</th><th>Daily</th><th></th></tr></thead><tbody>' +
             (rows || '<tr><td colspan="4">No contracts in the synced journal yet.</td></tr>') + '</tbody></table>';
@@ -303,10 +309,24 @@
         let journal = merged.journal;
         if (edits.length) journal = J.append(journal, edits);
         state.journal = journal;
-        const others = Sync.parseFiles(remote.files).journals.filter(j => j.deviceId !== journal.deviceId);
+        const remoteParsed = Sync.parseFiles(remote.files);
+        const others = remoteParsed.journals.filter(j => j.deviceId !== journal.deviceId);
         const folded = J.fold(merged.bases, [journal].concat(others));
         state.flat = folded.flat;
         state.conflicts = folded.conflicts;
+        const restores = window.TCMRepair.suspiciousLogRestores(J, remoteParsed.journals.concat([journal]), merged.bases);
+        if (restores.length) {
+            const keep = {};
+            Object.keys(remote.files).forEach(name => {
+                if (name.indexOf('tcm-j-') === 0 || name.indexOf('tcm-b-') === 0) keep[name] = remote.files[name];
+            });
+            await Sync.backupFiles(token, gistId, keep, 'Before restoring fields deleted by a device that never wrote them');
+            journal = J.append(journal, restores);
+            state.journal = journal;
+            const again = J.fold(merged.bases, [journal].concat(others));
+            state.flat = again.flat;
+            state.conflicts = again.conflicts;
+        }
         state.life = Life.mergeFiles(remote.files);
         const localLife = Life.mergeFiles(lifeFileMap());
         Life.ingest(state.life, Object.keys(localLife).map(id => localLife[id]));
