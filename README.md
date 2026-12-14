@@ -80,6 +80,18 @@ The API key stays on this device. It is not written to the gist. Torn PDA's page
 
 Torn's scripting rule, on the rules page and in bogie's 26 January 2026 clarification, says a non-API request must be directly and manually initiated by the user, on a page the player has loaded and is actively viewing. These company buttons are built so one press makes at most one such request. That is not a staff review and not a statement that the live game will behave exactly as the local tests do. The weekly target buttons inside the TCM panel still save local planning data; they do not send a company train or position update.
 
+## Web dashboard
+
+`dashboard/` is a static page. It has no server. The Torn API key and GitHub token stay in the browser and are sent only to `api.torn.com` and `api.github.com`. The page never calls `www.torn.com` for trains, position changes, or other company actions. Those stay in the userscript, one press at a time. The dashboard links to the company page instead.
+
+Open `dashboard/index.html` locally, or turn on GitHub Pages for this repository: Settings → Pages → deploy from branch `Morrakiu-TCM-Beta` → folder `/ (root)`. The page is then `https://morrakiu.github.io/torn-company-manager/dashboard/`. Pages was not enabled from this change, so that URL is not live until the repository setting is saved.
+
+Use the same private gist id as the script. The dashboard is its own device (`tcm-j-<id>.json`) and uses the same schema 2 journal, Lamport order, and conflict list. Lifetime trains are not stuffed into that journal. They are stored in `tcm-life-<device>.json`, split into `tcm-life-<device>-pN.json` after 1,800 rows. Older script versions do not read or delete those files. 11.2.0 reads them, merges by log id, and adds trains it has already imported.
+
+The lifetime pull walks Torn API v2 `user/log?log=6263` from the present back to the oldest page Torn returns, follows the same nanostamp cursor as the script, waits on code 5, and skips duplicate log ids. The key must include **user → log** (or Full Access). A company-only key can still load the overview.
+
+The dashboard shows company overview, employees and working stats, funds and stock when the key can read them, contracts and preferred stat (written back through the journal), training totals, the lifetime chart and filters, gist sync status, and conflicts. It does not post to Discord or Google Sheets, crawl the benchmark, or run price experiments. Those remain in the script because they are not part of the shared journal or they are page actions.
+
 ## Tests
 
 From a checkout, with Node, `jsdom`, and `terser`:
@@ -93,6 +105,7 @@ node tools/tcm-contract-stat-test.js
 node tools/tcm-contract-start-dom-test.js
 node tools/tcm-company-clicks-test.js
 node tools/tcm-api-key-test.js
+node tools/tcm-dashboard-test.js
 node tools/build-min-userscript.js
 ```
 
@@ -107,6 +120,7 @@ The sync harness is an in-memory two-device gist. It does not call GitHub and do
 5. During a company switch, Sync Now should say it is waiting, not upload an empty training log.
 6. Turn the device clock far ahead, edit on the other device after it has synced, and confirm the later edit still wins.
 7. Set a contract to MAN. On the company page select Contracts and read the step button. Each press should do only the labeled action: move, submit that move, one train, or restore. After the restore is submitted, the next contract's train or move waits for another press. Spam, a missing confirmation, and reload must not continue. Quick Train, Train Next, and Stat Rotation should also wait for a separate press before Update or the next train. A withdrawal preset should fill the amount and leave Torn's Withdraw button for you. These checks need a real Torn company page; the automated tests use a stand-in DOM, not Torn PDA and not a live account.
+8. Open the dashboard, save a key that can read user logs, pull the lifetime log, and sync the same gist the script uses. Confirm a preferred-stat edit shows up in the script after Sync Now, and that the dashboard never trains or moves anyone.
 
 ## License
 

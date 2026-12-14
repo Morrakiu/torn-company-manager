@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TCM
 // @namespace    TCM
-// @version      11.1.3-beta
+// @version      11.2.0-beta
 // @charset      utf-8
 // @description  Decision-support dashboard for Torn City company directors. Financial tracking, employee effectiveness, training rotation, promotion projections, and recommendations. Company contract steps take one click per move, train, or restore.
 // @author       Morrakiu
@@ -506,7 +506,7 @@
 
 
     const TCM = {
-        VERSION: '11.1.3-beta',
+        VERSION: '11.2.0-beta',
         NS: 'TCM_v2_',
         API_BASE: 'https://api.torn.com',
         API_RATE_LIMIT_MS: 1000,
@@ -1355,6 +1355,15 @@ const processedIds = this.getProcessedLogIds();
                         const entry = { date, ts: tsMs, name: empName };
                         if (statsGained) { entry.stats = statsGained; if (logId) entry._logId = logId; }
                         log[empId].push(entry);
+                        this.noteLifetime({
+                            id: logId || ('ts:' + tsMs + ':' + empId),
+                            empId: String(empId),
+                            name: empName || '',
+                            ts: ts,
+                            man: statsGained && statsGained.man || 0,
+                            int: statsGained && statsGained.int || 0,
+                            end: statsGained && statsGained.end || 0
+                        });
                     } else if (logId && !isDup._logId) {
 
                         isDup._logId = logId;
@@ -1393,6 +1402,74 @@ getEmpTrainLog(empId) {
             if (!log[empId].length) delete log[empId];
             this.set('trained_log', log);
             return toRemove.length;
+        },
+
+        noteLifetime(row) {
+            if (!row || !row.id || !row.empId) return;
+            const bag = this.get('lifetime_v1', { entries: {} });
+            const entries = bag.entries || {};
+            const prev = entries[row.id];
+            const next = {
+                id: String(row.id),
+                empId: String(row.empId),
+                name: row.name || (prev && prev.name) || '',
+                ts: Number(row.ts) || (prev && prev.ts) || 0,
+                man: Number(row.man) || (prev && prev.man) || 0,
+                int: Number(row.int) || (prev && prev.int) || 0,
+                end: Number(row.end) || (prev && prev.end) || 0,
+                company: row.company != null ? String(row.company) : ((prev && prev.company) || '')
+            };
+            if (prev && prev.man === next.man && prev.int === next.int && prev.end === next.end && prev.ts === next.ts && prev.name === next.name) return;
+            entries[row.id] = next;
+            this.set('lifetime_v1', { entries: entries });
+        },
+        mergeLifetimeFile(text) {
+            let parsed = null;
+            try { parsed = JSON.parse(text); } catch (e) { return 0; }
+            if (!parsed || parsed.schema !== 2) return 0;
+            const lists = [];
+            if (Array.isArray(parsed.entries)) lists.push(parsed.entries);
+            if (parsed.kind === 'life-index' && Array.isArray(parsed.parts)) return 0;
+            let n = 0;
+            for (let i = 0; i < lists.length; i++) {
+                for (let k = 0; k < lists[i].length; k++) {
+                    const row = lists[i][k];
+                    if (!row || !row.id) continue;
+                    const before = (this.get('lifetime_v1', { entries: {} }).entries || {})[row.id];
+                    this.noteLifetime(row);
+                    const after = (this.get('lifetime_v1', { entries: {} }).entries || {})[row.id];
+                    if (!before || (after && (before.man !== after.man || before.int !== after.int || before.end !== after.end))) n++;
+                }
+            }
+            return n;
+        },
+        lifetimeFiles(deviceId) {
+            const bag = this.get('lifetime_v1', { entries: {} });
+            const rows = Object.keys(bag.entries || {}).map(id => bag.entries[id]);
+            rows.sort((a, b) => (a.ts || 0) - (b.ts || 0) || String(a.id).localeCompare(String(b.id)));
+            const CHUNK = 1800;
+            const parts = [];
+            if (rows.length <= CHUNK) {
+                parts.push({
+                    name: 'tcm-life-' + deviceId + '.json',
+                    body: { schema: 2, kind: 'life', deviceId: deviceId, entries: rows }
+                });
+                return parts;
+            }
+            const names = [];
+            for (let i = 0; i < rows.length; i += CHUNK) {
+                const name = 'tcm-life-' + deviceId + '-p' + (names.length) + '.json';
+                names.push(name);
+                parts.push({
+                    name: name,
+                    body: { schema: 2, kind: 'life', deviceId: deviceId, part: names.length - 1, entries: rows.slice(i, i + CHUNK) }
+                });
+            }
+            parts.unshift({
+                name: 'tcm-life-' + deviceId + '.json',
+                body: { schema: 2, kind: 'life-index', deviceId: deviceId, parts: names }
+            });
+            return parts;
         },
 
 
@@ -4044,7 +4121,7 @@ function runCapture() {
             ) : '';
             return '<div class="tcm-notice" style="font-size:11px;line-height:1.55;margin-bottom:8px;">' +
                 'Sync uses a <strong>private GitHub Gist</strong>, one journal file per device (<code>tcm-j-….json</code>). ' +
-                'This device never writes another device\'s journal. ' +
+                'This device never writes another device\'s journal. Lifetime trains are a separate <code>tcm-life-….json</code> file so older builds leave them alone. ' +
                 'Create a token with <strong>gist scope only</strong> (classic) or a fine-grained token with ' +
                 '<strong>Gists: Read and write</strong>. The token stays on this device. API keys are not synced. ' +
                 'Upgrade every device to this version before editing on more than one of them.</div>' +
@@ -4327,9 +4404,30 @@ function runCapture() {
             try { Storage.set('gist_open_conflicts', this._conflicts); }
             finally { this._applying = false; }
             if (this._holdPushes) return { held: true };
+            try { this._absorbLife(files); } catch (e) { console.warn('[TCM] lifetime merge', e && e.message); }
             await this._publish(cfg, files);
+            try { await this._publishLife(cfg, files); } catch (e) { console.warn('[TCM] lifetime publish', e && e.message); }
             this._markOk(cfg, this._lastUpdatedAt || '');
             return { pushed: true, conflicts: this._conflicts.length };
+        },
+        _absorbLife(files) {
+            const names = Object.keys(files || {});
+            for (let i = 0; i < names.length; i++) {
+                if (names[i].indexOf('tcm-life-') !== 0) continue;
+                Storage.mergeLifetimeFile(files[names[i]]);
+            }
+        },
+        async _publishLife(cfg, known) {
+            const id = this.deviceId();
+            const parts = Storage.lifetimeFiles(id);
+            const upload = {};
+            for (let i = 0; i < parts.length; i++) {
+                const text = GistJournal.canon(parts[i].body);
+                if (known && known[parts[i].name] === text) continue;
+                upload[parts[i].name] = text;
+            }
+            if (!Object.keys(upload).length) return;
+            await this._patchFiles(cfg, upload);
         },
         _markOk(cfg, updatedAt) {
             cfg.lastSync = new Date().toISOString();
