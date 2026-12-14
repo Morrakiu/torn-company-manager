@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TCM
 // @namespace    TCM
-// @version      11.2.2-beta
+// @version      11.2.3-beta
 // @charset      utf-8
 // @description  Decision-support dashboard for Torn City company directors. Financial tracking, employee effectiveness, training rotation, promotion projections, and recommendations. Company contract steps take one click per move, train, or restore.
 // @author       Morrakiu
@@ -506,7 +506,7 @@
 
 
     const TCM = {
-        VERSION: '11.2.2-beta',
+        VERSION: '11.2.3-beta',
         NS: 'TCM_v2_',
         API_BASE: 'https://api.torn.com',
         API_RATE_LIMIT_MS: 1000,
@@ -4488,6 +4488,9 @@ function runCapture() {
                 result = GistJournal.integrate(this._journal, remote, null);
                 this._applyFolded(GistJournal.unflatten(result.flat));
                 this._flat = GistJournal.flatten(this._collect());
+                try {
+                    if (typeof UI !== 'undefined' && UI && typeof UI._renderTab === 'function' && UI._currentTab) UI._renderTab(UI._currentTab);
+                } catch (e) {}
             }
             try { this._absorbLife(files); } catch (e) { console.warn('[TCM] lifetime merge', e && e.message); }
             await this._publish(cfg, files);
