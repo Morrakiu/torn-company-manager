@@ -13,7 +13,8 @@ const SHELL = [
     './lib/sync.js',
     './lib/coverage.js',
     './lib/cache.js',
-    './lib/autosync.js'
+    './lib/autosync.js',
+    './lib/speed.js'
 ];
 self.addEventListener('install', function (event) {
     event.waitUntil(caches.open(CACHE).then(function (cache) { return cache.addAll(SHELL); }));

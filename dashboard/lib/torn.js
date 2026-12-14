@@ -20,7 +20,7 @@
     }
     function createBudget(opts) {
         opts = opts || {};
-        const limit = Math.max(1, Number(opts.limit) || 40);
+        let limit = Math.max(1, Math.min(100, Number(opts.limit) || 40));
         const windowMs = Math.max(1000, Number(opts.windowMs) || 60000);
         const stamps = [];
         function waitMs(now) {
@@ -35,13 +35,14 @@
             stamps.push(now == null ? Date.now() : now);
             return 0;
         }
-        return { waitMs: waitMs, take: take, limit: limit, size: function () { return stamps.length; } };
+        function setLimit(n) { limit = Math.max(1, Math.min(100, Math.ceil(Number(n) || 1))); }
+        return { waitMs: waitMs, take: take, setLimit: setLimit, limit: function () { return limit; }, size: function () { return stamps.length; } };
     }
     function create(opts) {
         opts = opts || {};
         const fetchImpl = opts.fetch || (typeof fetch === 'function' ? fetch : null);
-        const gap = Math.max(0, Number(opts.minGapMs != null ? opts.minGapMs : 1500));
-        const budget = opts.budget || createBudget({ limit: opts.budgetPerMin || 40, windowMs: opts.budgetWindowMs || 60000 });
+        let gap = opts.minGapMs != null ? Math.max(0, Number(opts.minGapMs)) : 1000;
+        const budget = opts.budget || createBudget({ limit: opts.budgetPerMin || 60, windowMs: opts.budgetWindowMs || 60000 });
         let last = 0;
         let chain = Promise.resolve();
         async function once(url, attempt) {
@@ -61,9 +62,12 @@
             catch (e) { throw { code: -1, status: res.status, message: 'Could not parse Torn' }; }
             if (data && data.error) {
                 const code = Number(data.error.code);
-                if (code === 5 && attempt < 4) {
-                    await new Promise(r => setTimeout(r, Math.max(1000, gap * (attempt + 1))));
-                    return once(url, attempt + 1);
+                if (code === 5) {
+                    if (opts.onLimited) opts.onLimited(attempt);
+                    if (attempt < 4) {
+                        await new Promise(r => setTimeout(r, Math.max(5000, gap * attempt)));
+                        return once(url, attempt + 1);
+                    }
                 }
                 throw { code: code, msg: data.error.error || '' };
             }
@@ -74,7 +78,12 @@
             chain = run.catch(() => {});
             return run;
         }
-        return { call: call, assertApi: assertApi, classify: classify, budget: budget };
+        function setPace(gapMs, perMin) {
+            const floor = Math.round(60000 / 100);
+            gap = Math.max(floor, Math.round(Number(gapMs) || floor));
+            if (perMin != null) budget.setLimit(Math.min(100, perMin));
+        }
+        return { call: call, assertApi: assertApi, classify: classify, budget: budget, setPace: setPace };
     }
     return { create: create, createBudget: createBudget, assertApi: assertApi, classify: classify, HOST: HOST };
 });

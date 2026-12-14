@@ -76,7 +76,7 @@
             const done = txDone(tx);
             const meta = {};
             const metaStore = tx.objectStore('meta');
-            const keys = ['coverage', 'lastSync', 'lastTorn', 'lastGist', 'revision', 'bytes', 'persisted'];
+            const keys = ['coverage', 'speed', 'lastSync', 'lastTorn', 'lastGist', 'revision', 'bytes', 'persisted'];
             for (let i = 0; i < keys.length; i++) meta[keys[i]] = await get(metaStore, keys[i]);
             const logs = await all(tx.objectStore('logs'));
             const lifeRows = await all(tx.objectStore('life'));
@@ -101,7 +101,7 @@
                 life: life, names: names, logs: logs, snapshots: snapshots, files: files, fileMeta: fileMeta,
                 flat: (journal && journal.flat) || {}, journal: (journal && journal.journal) || null,
                 conflicts: (journal && journal.conflicts) || [], company: (journal && journal.company) || null,
-                coverage: meta.coverage || null, lastSync: meta.lastSync || '', revision: meta.revision || '',
+                coverage: meta.coverage || null, speed: meta.speed || null, lastSync: meta.lastSync || '', revision: meta.revision || '',
                 bytes: meta.bytes || 0, persisted: meta.persisted || false
             };
         }
@@ -129,6 +129,7 @@
             });
             const meta = tx.objectStore('meta');
             meta.put(b.coverage || null, 'coverage');
+            if (b.speed) meta.put(b.speed, 'speed');
             meta.put(b.lastSync || new Date().toISOString(), 'lastSync');
             if (b.revision) meta.put(b.revision, 'revision');
             const bytes = roughBytes(b);
@@ -178,6 +179,7 @@
                 conflicts: bundle.conflicts || [],
                 company: bundle.company || null,
                 coverage: bundle.coverage || null,
+                speed: bundle.speed || null,
                 files: bundle.files || {},
                 fileMeta: bundle.fileMeta || {},
                 revision: bundle.revision || '',

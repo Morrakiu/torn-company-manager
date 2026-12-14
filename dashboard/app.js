@@ -1,7 +1,16 @@
 (function () {
     const J = window.TCMJournal;
     const Life = window.TCMLife;
-    const Torn = window.TCMTorn.create({ minGapMs: 1500, budgetPerMin: 40 });
+    const Speed = window.TCMSpeed;
+    const Torn = window.TCMTorn.create({
+        minGapMs: 1000,
+        budgetPerMin: 60,
+        onLimited: function () {
+            const r = Speed.rates(rateSetting());
+            state.speed = Speed.noteRateLimit(speedBook(), Date.now(), r.catchUpGapMs);
+            Torn.setPace(r.verifyGapMs, r.verifyPerMin);
+        }
+    });
     const Sync = window.TCMSync.create({ journal: J, fetch: fetch });
     const Coverage = window.TCMCoverage;
     const Cache = window.TCMCache.create();
@@ -11,6 +20,7 @@
         life: {},
         names: {},
         coverage: null,
+        speed: null,
         snapshots: [],
         gistFiles: null,
         cursor: null,
@@ -58,7 +68,7 @@
         return {
             life: state.life, names: state.names, logs: [], snapshots: state.snapshots || [],
             flat: state.flat, journal: state.journal, conflicts: state.conflicts, company: state.company,
-            coverage: state.coverage, files: (state.gistFiles && state.gistFiles.files) || {},
+            coverage: state.coverage, speed: state.speed, files: (state.gistFiles && state.gistFiles.files) || {},
             fileMeta: (state.gistFiles && state.gistFiles.fileMeta) || {},
             revision: (state.gistFiles && state.gistFiles.revision) || '', lastSync: state.status || ''
         };
@@ -76,8 +86,23 @@
         state.conflicts = b.conflicts || [];
         state.company = b.company || state.company;
         state.coverage = b.coverage || state.coverage;
+        state.speed = b.speed || state.speed;
         state.gistFiles = { files: b.files || {}, fileMeta: b.fileMeta || {}, revision: b.revision || '', updated: '' };
         state.cacheInfo = Cache.statusFrom(b);
+    }
+    function rateSetting() {
+        if (!state.flat) return undefined;
+        return state.flat['set/' + J.enc('apiRateLimit')];
+    }
+    function speedBook() {
+        if (!state.speed || !state.speed.ranges) state.speed = Speed.fromLegacy(state.speed || state.coverage);
+        return state.speed;
+    }
+    function applyPace() {
+        const pace = Speed.paceFor(speedBook(), Date.now(), rateSetting());
+        Torn.setPace(pace.gapMs, pace.perMin);
+        state.speedPace = pace;
+        return pace;
     }
     function employees() {
         const raw = (state.company && (state.company.company_employees || state.company.employees)) || {};
@@ -185,8 +210,10 @@
         const dirOpts = Object.keys(dirs).map(id => '<option value="' + esc(id) + '"' + (id === director ? ' selected' : '') + '>' + esc(dirs[id]) + ' [' + esc(id) + ']</option>').join('');
         const opts = agg.players.map(p => '<option value="' + esc(p.empId) + '"' + (p.empId === emp ? ' selected' : '') + '>' + esc(p.name || p.empId) + '</option>').join('');
         const detail = (agg.rows || []).slice().sort((a, b) => (b.ts || 0) - (a.ts || 0)).slice(0, 300).map(r => {
-            const when = new Date((Number(r.ts) > 100000000000 ? Number(r.ts) : Number(r.ts) * 1000)).toISOString().slice(0, 10);
-            return '<tr><td>' + esc(Life.displayName(r, state.names)) + '</td><td>' + esc(r.directorName || 'Unknown') + (r.directorId ? ' [' + esc(r.directorId) + ']' : '') + '</td><td>' + r.man + '/' + r.int + '/' + r.end + '</td><td>' + esc(when) + '</td></tr>';
+            const ts = Number(r.ts) > 100000000000 ? Math.floor(Number(r.ts) / 1000) : Number(r.ts);
+            const when = new Date(ts * 1000).toISOString().slice(0, 10);
+            const mark = Speed.statusAt(speedBook(), ts);
+            return '<tr><td>' + esc(Life.displayName(r, state.names)) + '</td><td>' + esc(r.directorName || 'Unknown') + (r.directorId ? ' [' + esc(r.directorId) + ']' : '') + '</td><td>' + r.man + '/' + r.int + '/' + r.end + '</td><td>' + esc(when) + '</td><td>' + esc(mark) + '</td></tr>';
         }).join('');
         const rows = agg.players.map(p => '<tr><td>' + esc(p.name || p.empId) + (p.former ? ' <span class="former">former</span>' : '') + '</td><td>' + p.trains + '</td><td>' + p.man + '</td><td>' + p.int + '</td><td>' + p.end + '</td></tr>').join('');
         return '<div class="row"><button class="primary" id="pull-life">Pull lifetime log</button><button id="resolve-names">Resolve names</button>' +
@@ -200,7 +227,7 @@
             '<div class="card"><canvas id="chart" width="800" height="180"></canvas></div>' +
             '<table><thead><tr><th>Player</th><th>Trains</th><th>MAN</th><th>INT</th><th>END</th></tr></thead><tbody>' +
             (rows || '<tr><td colspan="5">Nothing in this filter.</td></tr>') + '</tbody></table>' +
-            '<table><thead><tr><th>Player</th><th>Director at the time</th><th>MAN/INT/END</th><th>Date</th></tr></thead><tbody>' +
+            '<table><thead><tr><th>Player</th><th>Director at the time</th><th>MAN/INT/END</th><th>Date</th><th>Log range</th></tr></thead><tbody>' +
             (detail || '<tr><td colspan="4">Nothing in this filter.</td></tr>') + '</tbody></table>';
     }
     function drawChart(months) {
@@ -221,7 +248,18 @@
         const info = state.cacheInfo || Cache.statusFrom(bundle());
         const rangeText = (info.ranges || []).map(r => r.from + '–' + r.to).join(', ') || 'none yet';
         const openText = info.open ? (' resume ' + info.open.from + '–' + info.open.to) : '';
-        return '<div class="row"><button class="primary" id="sync-now">Sync gist</button><button id="list-revs">List gist history</button></div>' +
+        const pace = state.speedPace || Speed.paceFor(speedBook(), Date.now(), rateSetting());
+        const rates = Speed.rates(rateSetting());
+        const phaseName = pace.throttled ? 'Catching up (slowed)' : (pace.phase === 'catchup' ? 'Catching up' : (pace.phase === 'verify' ? 'Verifying' : 'Idle'));
+        const nowSec = Math.floor(Date.now() / 1000);
+        const segs = Speed.timeline(speedBook(), nowSec);
+        const span = segs.reduce((m, s) => m + (s.to - s.from), 0) || 1;
+        const bar = segs.map(s => '<i class="' + esc(s.state) + '" style="width:' + ((s.to - s.from) / span * 100) + '%" title="' + esc(s.state) + '"></i>').join('');
+        const eta = Speed.etaMinutes(speedBook(), nowSec, pace.perMin);
+        return '<div class="row"><button class="primary" id="sync-now">Sync gist</button><button id="list-revs">List gist history</button><button id="reverify">Re-verify</button></div>' +
+            '<div class="card"><div class="k">' + esc(phaseName) + '</div><div class="v" style="font-size:16px;">' + esc(Math.round(pace.perMin * 10) / 10) + '/min</div>' +
+            '<p class="notice">Catch-up uses the script setting of ' + rates.maxPerMin + ' calls/minute (default 60, never above 100). Verification is 25% of that, ' + (Math.round(rates.verifyPerMin * 10) / 10) + '/min. About ' + eta + ' min left for the remaining ranges.</p>' +
+            '<div class="timeline">' + bar + '</div></div>' +
             '<div class="card"><div class="k">Local cache</div><div class="v" style="font-size:16px;">' + esc(info.bytes || 0) + ' bytes</div>' +
             '<p class="notice">Last sync ' + esc(info.lastSync || 'never') + '. Coverage ' + esc(rangeText + openText) + '. ' +
             esc(info.logs || 0) + ' lifetime rows, ' + esc(info.names || 0) + ' names, ' + esc(info.snapshots || 0) + ' company snapshots. This stays in this browser.</p>' +
@@ -242,6 +280,8 @@
             '<div class="row"><label><input id="auto-sync" type="checkbox"' + (vaultGet('autoSync') === '0' ? '' : ' checked') + '> Auto-sync</label>' +
             '<label>Every <select id="auto-interval"><option value="1">1 min</option><option value="3">3 min</option><option value="5">5 min</option><option value="10">10 min</option></select></label>' +
             '<button id="save-auto">Save auto-sync</button></div>' +
+            '<div class="row"><label>API calls/min <input id="api-rate" type="number" min="10" max="100" value="' + Speed.rates(rateSetting()).maxPerMin + '"></label><button id="save-rate">Save rate</button></div>' +
+            '<p class="notice">This is the same apiRateLimit the userscript syncs. Catch-up uses it. Verification stays at 25%. Torn\'s account cap is 100/minute, shared with PDA and the script.</p>' +
             '<p class="notice">User log access is required for lifetime history. A company-only key can still load the overview. <span class="err" id="set-err"></span></p>' +
             '<h3>Not in this dashboard</h3><ul class="notice">' +
             '<li>Quick Train, Train Next, Stat Rotation, and contract step clicks. Those change Torn and stay in the userscript, one press per request.</li>' +
@@ -303,6 +343,25 @@
         if (filter) filter.onclick = render;
         const sync = document.getElementById('sync-now');
         if (sync) sync.onclick = () => Auto.once('manual', true).catch(showFail);
+        const reverify = document.getElementById('reverify');
+        if (reverify) reverify.onclick = () => pullLifetime({ force: true, verifyOnly: true }).catch(showFail);
+        const saveRate = document.getElementById('save-rate');
+        if (saveRate) saveRate.onclick = () => {
+            const rate = Speed.clampRate(document.getElementById('api-rate').value);
+            const path = 'set/' + J.enc('apiRateLimit');
+            const next = Object.assign({}, state.flat);
+            next[path] = rate;
+            const ops = J.diff(state.flat, next);
+            if (ops.length) {
+                state.journal = J.append(state.journal, ops);
+                state.flat = next;
+                saveJournal();
+                Auto.schedulePush();
+            }
+            applyPace();
+            state.status = 'Rate saved locally. Sync publishes it with the other settings.';
+            render();
+        };
         const revs = document.getElementById('list-revs');
         if (revs) revs.onclick = () => listHistory().catch(showFail);
         document.querySelectorAll('[data-sale]').forEach(btn => {
@@ -352,11 +411,19 @@
         if (!key) { if (opts.quiet) return 0; throw { code: 1, message: 'No API key.' }; }
         const owner = await keyOwner(key);
         if (!opts.quiet) { state.status = 'Reading user log 6263…'; render(); }
+        state.speed = speedBook();
+        state.speed.ownerId = owner.id || state.speed.ownerId || '';
+        applyPace();
         const now = Math.floor(Date.now() / 1000);
-        const jobs = Coverage.planLogJobs(state.coverage, now, 86400);
+        const cap = opts.pageLimit || (opts.quiet && Speed.phase(state.speed, now) === 'verify' ? 1 : (opts.quiet ? 8 : 500));
         let pages = 0;
-        const cap = opts.pageLimit || 500;
-        for (let j = 0; j < jobs.length && pages < cap; j++) pages += await pageLogJob(key, owner, jobs[j], cap - pages);
+        while (pages < cap) {
+            const job = Speed.nextJob(state.speed, now, { force: !!opts.force, verifyOnly: !!opts.verifyOnly });
+            if (!job) break;
+            applyPace();
+            pages += await runSpeedJob(key, owner, job, cap - pages);
+            if (job.phase === 'verify') break;
+        }
         state.cursor = { complete: !state.coverage || !state.coverage.open, newest: now, pages: pages };
         vaultSet('cursor', JSON.stringify(state.cursor));
         saveLife();
@@ -364,6 +431,51 @@
         state.error = '';
         await pushLife().catch(() => {});
         if (!opts.quiet) render();
+        return pages;
+    }
+    async function runSpeedJob(key, owner, job, pageLimit) {
+        const collected = [];
+        let toTs = job.cursorTo == null ? job.to : job.cursorTo;
+        let nano = job.nanostamp || '';
+        let pages = 0;
+        let guard = 0;
+        const limit = pageLimit || 500;
+        while (guard++ < 500 && pages < limit) {
+            const data = await Torn.call(Life.query(key, job.from, toTs, nano));
+            const entries = Life.listEntries(data);
+            Life.ingest(state.life, entries, owner);
+            entries.forEach(e => { const n = Life.normalize(e, owner); if (n) collected.push(n); });
+            pages++;
+            let oldest = null;
+            let oldestCount = 0;
+            entries.forEach(e => {
+                const ts = Number(e.timestamp);
+                if (!ts) return;
+                if (oldest == null || ts < oldest) { oldest = ts; oldestCount = 1; }
+                else if (ts === oldest) oldestCount++;
+            });
+            const finished = (oldest != null && oldest <= job.from) || entries.length < 100;
+            const next = finished ? null : Life.nextPage(data, {
+                toTs: nano ? null : toTs, nanostamp: nano, fromTs: job.from,
+                entryCount: entries.length, oldest: oldest, oldestCount: oldestCount, pageSize: 100
+            });
+            if (!next) {
+                if (job.phase === 'verify') {
+                    const result = Speed.verify(state.speed, job.rangeId, collected, new Date().toISOString());
+                    state.speed = result.book;
+                } else {
+                    state.speed = Speed.noteFetched(state.speed, job.from, job.to, collected, new Date().toISOString());
+                    state.speed = Speed.rememberIds(state.speed, job.from + ':' + job.to, collected);
+                }
+                saveLife();
+                break;
+            }
+            toTs = next.toTs == null ? toTs : next.toTs;
+            nano = next.nanostamp || '';
+            state.speed = Speed.noteInterrupted(state.speed, job, { oldest: oldest, cursorTo: toTs, nanostamp: nano, rows: collected, when: new Date().toISOString() });
+            saveLife();
+            if (pages >= limit) break;
+        }
         return pages;
     }
     async function pageLogJob(key, owner, job, pageLimit) {
@@ -485,6 +597,7 @@
         }
         state.life = Life.mergeFiles(remote.files);
         state.names = Object.assign(state.names || {}, Life.mergeNames(remote.files));
+        state.speed = Speed.mergeClaims(speedBook(), remote.files, ownerFromVault().id);
         const localLife = Life.mergeFiles(lifeFileMap());
         Life.ingest(state.life, Object.keys(localLife).map(id => localLife[id]), ownerFromVault());
         state.gistFiles = { files: remote.files, fileMeta: remote.fileMeta || {}, revision: remote.revision || '', updated: remote.updated || '' };
@@ -570,6 +683,7 @@
         const who = ownerFromVault();
         const parts = Life.shard(deviceId(), state.life, { ownerId: who.id, ownerName: who.name });
         parts.push(Life.namesFile(deviceId(), state.names || {}));
+        parts.push(Speed.verifyFile(deviceId(), ownerFromVault().id, speedBook()));
         await Sync.pushLife(token, gistId, parts);
     }
     function exportCache() {

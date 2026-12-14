@@ -12,8 +12,8 @@ const budget = Torn.createBudget({ limit: 40, windowMs: 60000 });
 for (let i = 0; i < 40; i++) assert.strictEqual(budget.take(1000), 0);
 assert.ok(budget.waitMs(1000) > 0);
 assert.ok(budget.waitMs(1000 + 60000) === 0);
-assert.strictEqual(budget.limit, 40);
-assert.ok(budget.limit < 100);
+assert.strictEqual(budget.limit(), 40);
+assert.ok(budget.limit() < 100);
 
 function locks() {
     let held = false;
