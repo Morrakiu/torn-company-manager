@@ -26,7 +26,7 @@
         function waitMs(now) {
             const t = now == null ? Date.now() : now;
             while (stamps.length && t - stamps[0] >= windowMs) stamps.shift();
-            if (stamps.length < limit) return 0;
+            if (stamps.length + 1e-9 < limit) return 0;
             return windowMs - (t - stamps[0]);
         }
         function take(now) {
@@ -35,7 +35,11 @@
             stamps.push(now == null ? Date.now() : now);
             return 0;
         }
-        function setLimit(n) { limit = Math.max(1, Math.min(100, Math.ceil(Number(n) || 1))); }
+        function setLimit(n) {
+            const v = Number(n);
+            if (!isFinite(v) || v <= 0) return;
+            limit = Math.min(100, v);
+        }
         return { waitMs: waitMs, take: take, setLimit: setLimit, limit: function () { return limit; }, size: function () { return stamps.length; } };
     }
     function create(opts) {
@@ -81,7 +85,7 @@
         function setPace(gapMs, perMin) {
             const floor = Math.round(60000 / 100);
             gap = Math.max(floor, Math.round(Number(gapMs) || floor));
-            if (perMin != null) budget.setLimit(Math.min(100, perMin));
+            if (perMin != null) budget.setLimit(Math.min(100, Number(perMin)));
         }
         return { call: call, assertApi: assertApi, classify: classify, budget: budget, setPace: setPace };
     }

@@ -63,12 +63,30 @@ assert.strictEqual(Speed.paceFor(slowed, 2000, 60).gapMs, 4000);
 assert.strictEqual(Speed.paceFor(slowed, 2000, 60).throttled, true);
 assert.strictEqual(Speed.paceFor(matched.book, 100000, 60).phase, 'idle');
 
-const peer = Speed.acceptPeer(book, { from: 0, to: 100, state: 'verified', hash: book.ranges[0].hash, verifiedAt: 't4' });
+assert.strictEqual(Speed.rates(30).maxPerMin, 30);
+assert.strictEqual(Speed.rates(30).verifyPerMin, 7.5);
+assert.strictEqual(Speed.rates(30).verifyGapMs, 8000);
+const frac = Torn.createBudget({ limit: 7.5 });
+for (let i = 0; i < 7; i++) assert.strictEqual(frac.take(9000), 0);
+assert.strictEqual(frac.take(9000), 0, '7.5/min still allows the eighth call');
+assert.ok(frac.waitMs(9000) > 0, 'a ninth call in the same minute waits');
+
+const resumed = Speed.noteInterrupted(book, { from: 0, to: 100 }, { oldest: 40, cursorTo: 40, nanostamp: 'n', rows: rows, when: 't' });
+assert.strictEqual(resumed.open.nanostamp, 'n');
+assert.ok(resumed.open);
+
+const wide = { ranges: [{ id: '0:1797251898', from: 0, to: 1797251898, state: 'fetched', hash: 'x', count: 896 }], historyDone: false, newest: 1797251898, discrepancies: [] };
+const clamped = Speed.clampLeadingEmpty(wide, [{ id: 'L1', ts: 1700000000 }]);
+assert.strictEqual(clamped.ranges[0].from, 1700000000);
+assert.strictEqual(clamped.historyDone, true);
+assert.ok(!Speed.catchUpJobs(clamped, 1797251898).some(j => j.from === 0 && j.to === 1700000000));
+
+const peer = Speed.acceptPeer(book, { from: book.ranges[0].from, to: book.ranges[0].to, state: 'verified', hash: book.ranges[0].hash, verifiedAt: 't4' });
 assert.strictEqual(peer.ranges[0].state, 'verified');
 assert.strictEqual(peer.ranges[0].method, 'peer-hash');
-const other = Speed.acceptPeer(book, { from: 0, to: 100, state: 'verified', hash: 'nope' });
+const other = Speed.acceptPeer(book, { from: book.ranges[0].from, to: book.ranges[0].to, state: 'verified', hash: 'nope' });
 assert.strictEqual(other.ranges[0].state, 'fetched');
-const foreign = Speed.mergeClaims(book, { 'tcm-verify-x.json': { schema: 2, kind: 'verify', ownerId: '9', ranges: [{ from: 0, to: 100, state: 'verified', hash: book.ranges[0].hash }] } }, '4');
+const foreign = Speed.mergeClaims(book, { 'tcm-verify-x.json': { schema: 2, kind: 'verify', ownerId: '9', ranges: [{ from: book.ranges[0].from, to: book.ranges[0].to, state: 'verified', hash: book.ranges[0].hash }] } }, '4');
 assert.strictEqual(foreign.ranges[0].state, 'fetched', 'another key owner does not verify this log');
 
 (async () => {

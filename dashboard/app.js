@@ -1,4 +1,5 @@
 (function () {
+    const TCM_DASH_VERSION = '11.2.8';
     const J = window.TCMJournal;
     const Life = window.TCMLife;
     const Speed = window.TCMSpeed;
@@ -96,6 +97,7 @@
     }
     function speedBook() {
         if (!state.speed || !state.speed.ranges) state.speed = Speed.fromLegacy(state.speed || state.coverage);
+        state.speed = Speed.clampLeadingEmpty(state.speed, Object.keys(state.life || {}).map(id => state.life[id]));
         return state.speed;
     }
     function applyPace() {
@@ -246,7 +248,7 @@
     function syncView() {
         const rows = (state.conflicts || []).map(c => '<tr><td>' + esc(c.path) + '</td><td>' + esc(c.keptDevice) + '</td><td>' + esc(c.kept == null ? 'deleted' : JSON.stringify(c.kept)).slice(0, 80) + '</td></tr>').join('');
         const info = state.cacheInfo || Cache.statusFrom(bundle());
-        const rangeText = (info.ranges || []).map(r => r.from + '–' + r.to).join(', ') || 'none yet';
+        const labelRanges = (speedBook().ranges || []).map(r => r.from + '–' + r.to).join(', ') || 'none yet';
         const openText = info.open ? (' resume ' + info.open.from + '–' + info.open.to) : '';
         const pace = state.speedPace || Speed.paceFor(speedBook(), Date.now(), rateSetting());
         const rates = Speed.rates(rateSetting());
@@ -261,7 +263,7 @@
             '<p class="notice">Catch-up uses the script setting of ' + rates.maxPerMin + ' calls/minute (default 60, never above 100). Verification is 25% of that, ' + (Math.round(rates.verifyPerMin * 10) / 10) + '/min. About ' + eta + ' min left for the remaining ranges.</p>' +
             '<div class="timeline">' + bar + '</div></div>' +
             '<div class="card"><div class="k">Local cache</div><div class="v" style="font-size:16px;">' + esc(info.bytes || 0) + ' bytes</div>' +
-            '<p class="notice">Last sync ' + esc(info.lastSync || 'never') + '. Coverage ' + esc(rangeText + openText) + '. ' +
+            '<p class="notice">Last sync ' + esc(info.lastSync || 'never') + '. Coverage ' + esc(labelRanges + openText) + '. ' +
             esc(info.logs || 0) + ' lifetime rows, ' + esc(info.names || 0) + ' names, ' + esc(info.snapshots || 0) + ' company snapshots. This stays in this browser.</p>' +
             '<div class="row"><button id="cache-export">Export</button><label><input id="cache-secrets" type="checkbox"> Include secrets</label>' +
             '<button id="cache-import">Import</button><input id="cache-file" type="file" accept="application/json">' +
@@ -612,15 +614,38 @@
     }
     async function autoCycle() {
         await Cache.save(bundle());
-        if (vaultGet('ghToken') && vaultGet('gistId')) await syncGist({ quiet: true });
-        if (!vaultGet('apiKey')) return;
-        try { await loadCompany({ quiet: true }); }
-        catch (e) {
-            const code = Number(e && e.code);
-            if (code === 5 || code === -2 || code === -1 || code === 0) throw e;
+        const problems = [];
+        async function step(name, fn) {
+            try { await fn(); }
+            catch (e) {
+                const code = Number(e && e.code);
+                const message = (e && (e.message || e.msg)) || 'failed';
+                problems.push(name + ': ' + message);
+                if (code === 5 || code === -2 || code === -1 || code === 0) {
+                    const wrapped = { code: code, message: name + ': ' + message };
+                    throw wrapped;
+                }
+            }
         }
-        await pullLifetime({ quiet: true, pageLimit: 5 });
-        await resolveNames({ quiet: true, limit: 3 });
+        await step('gist', async () => {
+            if (vaultGet('ghToken') && vaultGet('gistId')) await syncGist({ quiet: true });
+        });
+        await step('company', async () => {
+            if (vaultGet('apiKey')) await loadCompany({ quiet: true });
+        });
+        await step('logs', async () => {
+            if (vaultGet('apiKey')) await pullLifetime({ quiet: true });
+        });
+        await step('names', async () => {
+            if (vaultGet('apiKey')) await resolveNames({ quiet: true, limit: 3 });
+        });
+        if (problems.length) {
+            state.error = problems.join(' · ');
+            render();
+            return { softError: state.error };
+        }
+        state.error = '';
+        return null;
     }
     function countsFromFiles(files) {
         const parsed = Sync.parseFiles(files);
@@ -754,6 +779,7 @@
         run: function () { return autoCycle(); }
     });
 
+    window.TCM_DASH_VERSION = TCM_DASH_VERSION;
     loadLocal();
     window.addEventListener('hashchange', render);
     window.addEventListener('focus', function () { Auto.kick('focus'); });

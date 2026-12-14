@@ -111,23 +111,28 @@
         return next;
     }
     function noteFetched(book, from, to, rows, when) {
+        let start = Number(from) || 0;
+        const stamps = (rows || []).map(r => Number(r && r.ts) || 0).filter(ts => ts > 0);
+        if (start <= 0 && stamps.length) start = Math.min.apply(null, stamps);
         const range = {
-            id: from + ':' + to, from: from, to: to, state: 'fetched', hash: hashRows(rows), count: (rows || []).length,
+            id: start + ':' + to, from: start, to: to, state: 'fetched', hash: hashRows(rows), count: (rows || []).length,
             fetchedAt: when || '', verifiedAt: '', method: '', discrepancy: null,
             ids: (rows || []).map(r => r && r.id).filter(Boolean)
         };
         const next = upsert(book, range);
         next.open = null;
+        if (Number(from) <= 0) next.historyDone = true;
         return next;
     }
     function noteInterrupted(book, job, info) {
-        const next = Object.assign(fresh(), book || {});
+        let next = Object.assign(fresh(), book || {});
         next.ranges = (book && book.ranges) || [];
         next.discrepancies = (book && book.discrepancies) || [];
         next.historyDone = !!(book && book.historyDone);
         next.newest = Number(book && book.newest) || 0;
         next.throttledUntil = book && book.throttledUntil || 0;
         next.ownerId = (book && book.ownerId) || '';
+        info = info || {};
         if (info.oldest != null && Number(info.oldest) < Number(job.to)) {
             next = noteFetched(next, Number(info.oldest), Number(job.to), info.rows || [], info.when || '');
         }
@@ -204,6 +209,26 @@
         if (!jobs) return 0;
         return Math.ceil(jobs / rate);
     }
+    function clampLeadingEmpty(book, rows) {
+        const stamps = (rows || []).map(r => Number(r && r.ts) || 0).filter(ts => ts > 0);
+        if (!stamps.length) return book || fresh();
+        const oldest = Math.min.apply(null, stamps);
+        const source = book || fresh();
+        if (!(source.ranges || []).some(r => Number(r.from) <= 0 && Number(r.to) > oldest)) return source;
+        const next = Object.assign(fresh(), source);
+        next.ranges = (source.ranges || []).map(r => {
+            if (Number(r.from) > 0 || Number(r.to) <= oldest) return r;
+            const from = oldest;
+            return Object.assign({}, r, { from: from, id: from + ':' + r.to });
+        });
+        next.historyDone = true;
+        next.discrepancies = source.discrepancies || [];
+        next.open = source.open || null;
+        next.newest = source.newest || 0;
+        next.throttledUntil = source.throttledUntil || 0;
+        next.ownerId = source.ownerId || '';
+        return next;
+    }
     function statusAt(book, ts) {
         const row = (book && book.ranges || []).find(r => ts >= r.from && ts < r.to);
         return row ? row.state : 'unfetched';
@@ -213,6 +238,6 @@
         fresh: fresh, fromLegacy: fromLegacy, phase: phase, nextJob: nextJob, catchUpJobs: catchUpJobs,
         paceFor: paceFor, noteRateLimit: noteRateLimit, noteFetched: noteFetched, noteInterrupted: noteInterrupted,
         verify: verify, rememberIds: rememberIds, acceptPeer: acceptPeer, mergeClaims: mergeClaims, verifyFile: verifyFile,
-        timeline: timeline, etaMinutes: etaMinutes, statusAt: statusAt
+        timeline: timeline, etaMinutes: etaMinutes, statusAt: statusAt, clampLeadingEmpty: clampLeadingEmpty
     };
 });

@@ -45,6 +45,12 @@
                 const result = await withLock(function () { return opts.run(reason); });
                 running = false;
                 if (result && result.skipped === 'peer') return emit('peer');
+                if (result && result.softError) {
+                    failures = 0;
+                    backoffUntil = 0;
+                    arm();
+                    return emit('error', { message: result.softError });
+                }
                 failures = 0;
                 backoffUntil = 0;
                 if (opts.channel && typeof opts.channel.postMessage === 'function') {
