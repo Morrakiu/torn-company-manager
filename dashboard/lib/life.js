@@ -77,34 +77,71 @@
         if (named.indexOf('endurance') >= 0) return { man: 0, int: 0, end: 1 };
         return { man: Number(entry && entry.man) || 0, int: Number(entry && entry.int) || 0, end: Number(entry && entry.end) || 0 };
     }
-    function normalize(entry) {
+    function explicitDirector(data) {
+        if (!data) return null;
+        const raw = data.director || data.sender || data.trainer;
+        if (raw && typeof raw === 'object') {
+            const id = String(raw.id || raw.user_id || '');
+            if (!id) return null;
+            return { id: id, name: raw.name || data.director_name || '', source: 'log' };
+        }
+        if (raw != null && String(raw) !== '' && String(raw) !== '0') {
+            return { id: String(raw), name: data.director_name || data.sender_name || '', source: 'log' };
+        }
+        return null;
+    }
+    function normalize(entry, owner) {
         if (!entry) return null;
+        const already = entry.empId && entry.id && !entry.data && !entry.timestamp;
+        if (already) return fillOwner(entry, owner);
         const empId = String((entry.data && (entry.data.receiver || entry.data.employee)) || entry.empId || '');
         const id = String(entry.id || entry._logId || '');
         const ts = Number(entry.timestamp || entry.ts || 0);
         if (!empId || !id || !ts) return null;
         const stats = statOf(entry);
-        return {
+        const named = (entry.data && entry.data.receiver_name) || '';
+        const directed = explicitDirector(entry.data) || (entry.directorId ? { id: String(entry.directorId), name: entry.directorName || '', source: entry.directorSource || 'log' } : null);
+        const row = {
             id: id,
             empId: empId,
-            name: (entry.data && entry.data.receiver_name) || entry.name || '',
+            name: named || entry.name || '',
+            nameAt: named || entry.nameAt || '',
             ts: ts,
             man: stats.man,
             int: stats.int,
             end: stats.end,
             company: entry.data && entry.data.company != null ? String(entry.data.company) : (entry.company || '')
         };
+        return fillOwner(Object.assign(row, directed ? { directorId: directed.id, directorName: directed.name, directorSource: directed.source } : {}), owner);
     }
-    function ingest(store, rows) {
+    function fillOwner(row, owner) {
+        const next = Object.assign({}, row);
+        if (!next.directorId && owner && owner.id) {
+            next.directorId = String(owner.id);
+            next.directorName = owner.name || '';
+            next.directorSource = owner.source || 'key-owner';
+        }
+        return next;
+    }
+    function ingest(store, rows, owner) {
         const bag = store || {};
         let added = 0;
         (rows || []).forEach(row => {
-            const n = row && row.empId ? row : normalize(row);
+            const n = normalize(row, owner);
             if (!n) return;
             const prev = bag[n.id];
-            if (prev && prev.ts === n.ts && prev.man === n.man && prev.int === n.int && prev.end === n.end) return;
-            bag[n.id] = n;
-            added++;
+            if (!prev) { bag[n.id] = n; added++; return; }
+            if (!prev.directorId && n.directorId) {
+                prev.directorId = n.directorId;
+                prev.directorName = n.directorName || '';
+                prev.directorSource = n.directorSource || '';
+                added++;
+            } else if (prev.directorId && n.directorId && prev.directorId !== n.directorId) {
+                const alt = n.id + '|' + n.directorId;
+                if (!bag[alt]) { bag[alt] = n; added++; }
+            }
+            if (!prev.nameAt && n.nameAt) prev.nameAt = n.nameAt;
+            if (n.name && !prev.name) prev.name = n.name;
         });
         return { store: bag, added: added };
     }
@@ -114,7 +151,9 @@
         const to = opts.to ? Date.parse(opts.to) + 86400000 : Infinity;
         const emp = opts.empId ? String(opts.empId) : '';
         const stat = opts.stat || '';
+        const director = opts.directorId ? String(opts.directorId) : '';
         const current = opts.currentIds || null;
+        const names = opts.names || {};
         const byEmp = {};
         const byMonth = {};
         let total = 0;
@@ -123,15 +162,16 @@
             const ms = (Number(row.ts) > 100000000000 ? Number(row.ts) : Number(row.ts) * 1000);
             if (ms < from || ms >= to) return;
             if (emp && row.empId !== emp) return;
+            if (director && String(row.directorId || '') !== director) return;
             const dominant = row.man >= row.int && row.man >= row.end ? 'man' : (row.int >= row.end ? 'int' : 'end');
             if (stat && dominant !== stat && !(row[stat] > 0)) return;
-            if (!byEmp[row.empId]) byEmp[row.empId] = { empId: row.empId, name: row.name || '', trains: 0, man: 0, int: 0, end: 0, first: ms, last: ms, former: false };
+            if (!byEmp[row.empId]) byEmp[row.empId] = { empId: row.empId, name: displayName(row, names), nameAt: row.nameAt || '', trains: 0, man: 0, int: 0, end: 0, first: ms, last: ms, former: false };
             const rec = byEmp[row.empId];
             rec.trains += 1;
             rec.man += row.man || 0;
             rec.int += row.int || 0;
             rec.end += row.end || 0;
-            if (row.name) rec.name = row.name;
+            if (displayName(row, names)) rec.name = displayName(row, names);
             if (ms < rec.first) rec.first = ms;
             if (ms > rec.last) rec.last = ms;
             rec.former = !!(current && !current[row.empId]);
@@ -141,21 +181,58 @@
         });
         const players = Object.keys(byEmp).map(k => byEmp[k]).sort((a, b) => b.trains - a.trains || a.name.localeCompare(b.name));
         const months = Object.keys(byMonth).sort().map(m => ({ month: m, trains: byMonth[m] }));
-        return { total: total, players: players, months: months };
+        return { total: total, players: players, months: months, rows: Object.keys(store || {}).map(id => store[id]).filter(row => {
+            const ms = (Number(row.ts) > 100000000000 ? Number(row.ts) : Number(row.ts) * 1000);
+            if (ms < from || ms >= to) return false;
+            if (emp && row.empId !== emp) return false;
+            if (director && String(row.directorId || '') !== director) return false;
+            return true;
+        }) };
     }
-    function shard(deviceId, store) {
+    function displayName(row, names) {
+        const rec = names && names[row.empId];
+        const current = (rec && rec.current) || '';
+        const at = row.nameAt || (rec && rec.at) || row.name || '';
+        if (current && at && current !== at) return current + ' (was ' + at + ')';
+        return current || at || row.empId;
+    }
+    function rememberName(cache, id, current, at) {
+        if (!id) return cache;
+        const rec = cache[id] || { current: '', at: '' };
+        if (current) rec.current = current;
+        if (at && !rec.at) rec.at = at;
+        cache[id] = rec;
+        return cache;
+    }
+    function nameFromProfile(data) {
+        if (!data || data.error) return '';
+        if (typeof data.name === 'string' && data.name) return data.name;
+        if (data.profile && data.profile.name) return data.profile.name;
+        return '';
+    }
+    function missingNameIds(store, names, employees) {
+        const need = {};
+        Object.keys(store || {}).forEach(id => {
+            const row = store[id];
+            const known = names && names[row.empId] && names[row.empId].current;
+            const roster = employees && employees[row.empId] && employees[row.empId].name;
+            if (!known && !roster) need[row.empId] = true;
+        });
+        return Object.keys(need);
+    }
+    function shard(deviceId, store, opts) {
         const rows = Object.keys(store || {}).map(id => store[id]);
         rows.sort((a, b) => (a.ts || 0) - (b.ts || 0) || String(a.id).localeCompare(String(b.id)));
         const CHUNK = 1800;
         if (rows.length <= CHUNK) {
-            return [{ name: 'tcm-life-' + deviceId + '.json', body: { schema: 2, kind: 'life', deviceId: deviceId, entries: rows } }];
+            return [{ name: 'tcm-life-' + deviceId + '.json', body: { schema: 2, kind: 'life', deviceId: deviceId, ownerId: (opts && opts.ownerId) || '', ownerName: (opts && opts.ownerName) || '', entries: rows } }];
         }
         const names = [];
         const parts = [];
         for (let i = 0; i < rows.length; i += CHUNK) {
             const name = 'tcm-life-' + deviceId + '-p' + names.length + '.json';
             names.push(name);
-            parts.push({ name: name, body: { schema: 2, kind: 'life', deviceId: deviceId, part: names.length - 1, entries: rows.slice(i, i + CHUNK) } });
+            parts.push({ name: name, body: { schema: 2, kind: 'life', deviceId: deviceId, ownerId: (opts && opts.ownerId) || '', ownerName: (opts && opts.ownerName) || '', part: names.length - 1, entries: rows.slice(i, i + CHUNK) } });
         }
         parts.unshift({ name: 'tcm-life-' + deviceId + '.json', body: { schema: 2, kind: 'life-index', deviceId: deviceId, parts: names } });
         return parts;
@@ -169,9 +246,30 @@
                 try { parsed = JSON.parse(parsed); } catch (e) { return; }
             }
             if (!parsed || parsed.schema !== 2 || !Array.isArray(parsed.entries)) return;
-            ingest(store, parsed.entries);
+            const owner = parsed.ownerId ? { id: String(parsed.ownerId), name: parsed.ownerName || '', source: 'file-owner' } : null;
+            ingest(store, parsed.entries, owner);
         });
         return store;
+    }
+    function mergeNames(files) {
+        const names = {};
+        Object.keys(files || {}).forEach(name => {
+            if (name.indexOf('tcm-names-') !== 0) return;
+            let parsed = files[name];
+            if (typeof parsed === 'string') {
+                try { parsed = JSON.parse(parsed); } catch (e) { return; }
+            }
+            if (!parsed || parsed.schema !== 2 || !parsed.names) return;
+            Object.keys(parsed.names).forEach(id => {
+                const row = parsed.names[id] || {};
+                rememberName(names, id, row.current || '', row.at || '');
+                if (row.current) names[id].current = names[id].current || row.current;
+            });
+        });
+        return names;
+    }
+    function namesFile(deviceId, names) {
+        return { name: 'tcm-names-' + deviceId + '.json', body: { schema: 2, kind: 'names', deviceId: deviceId, names: names || {} } };
     }
     function query(key, fromTs, toTs, nanostamp) {
         const params = ['log=6263', 'limit=100', 'from=' + fromTs, 'key=' + encodeURIComponent(key)];
@@ -181,6 +279,8 @@
     }
     return {
         listEntries: listEntries, nextPage: nextPage, normalize: normalize, ingest: ingest,
-        aggregate: aggregate, shard: shard, mergeFiles: mergeFiles, query: query, statOf: statOf
+        aggregate: aggregate, shard: shard, mergeFiles: mergeFiles, query: query, statOf: statOf,
+        displayName: displayName, rememberName: rememberName, nameFromProfile: nameFromProfile,
+        missingNameIds: missingNameIds, explicitDirector: explicitDirector, mergeNames: mergeNames, namesFile: namesFile
     };
 });

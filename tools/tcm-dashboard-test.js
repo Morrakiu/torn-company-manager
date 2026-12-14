@@ -245,5 +245,52 @@ const baseRestore = S.suspiciousLogRestores([baseWiper], [baseOnly]);
 assert.strictEqual(baseRestore.length, 1);
 assert.strictEqual(baseRestore[0].value, 'dark');
 
+const owned = {};
+Life.ingest(owned, [{ id: 'X', timestamp: 50, data: { receiver: '9', receiver_name: 'JT100', working_stats_received: '1,0,0' } }], { id: '10', name: 'Ada' });
+assert.strictEqual(owned.X.directorId, '10');
+assert.strictEqual(owned.X.directorSource, 'key-owner');
+assert.strictEqual(owned.X.nameAt, 'JT100');
+Life.ingest(owned, [{ id: 'Y', timestamp: 60, data: { receiver: '9', receiver_name: 'JT100', director: '11', director_name: 'Bea', working_stats_received: '0,1,0' } }], { id: '10', name: 'Ada' });
+assert.strictEqual(owned.Y.directorId, '11');
+assert.strictEqual(owned.Y.directorSource, 'log');
+const mergedDirs = Life.mergeFiles({
+    'tcm-life-a.json': { schema: 2, ownerId: '10', ownerName: 'Ada', entries: [{ id: 'X', empId: '9', ts: 50, man: 1, name: 'JT100', nameAt: 'JT100' }] },
+    'tcm-life-b.json': { schema: 2, ownerId: '11', ownerName: 'Bea', entries: [{ id: 'Y', empId: '8', ts: 60, int: 1, name: 'Sam' }] }
+});
+assert.strictEqual(mergedDirs.X.directorId, '10');
+assert.strictEqual(mergedDirs.Y.directorId, '11');
+assert.strictEqual(mergedDirs.Y.directorSource, 'file-owner');
+assert.strictEqual(Life.aggregate(mergedDirs, { directorId: '11' }).total, 1);
+Life.ingest(mergedDirs, [{ id: 'X', empId: '9', ts: 50, man: 1, directorId: '11', directorName: 'Bea', directorSource: 'key-owner' }]);
+assert.strictEqual(mergedDirs.X.directorId, '10');
+assert.ok(mergedDirs['X|11'], 'a second director keeps a separate row');
+assert.ok(Life.displayName({ empId: '9', nameAt: 'JT100' }, { '9': { current: 'Now' } }).indexOf('was JT100') >= 0);
+assert.strictEqual(Life.displayName({ empId: '9' }, {}), '9');
+assert.deepStrictEqual(Life.missingNameIds({ a: { empId: '9' } }, {}, { '9': { name: 'Roster' } }), []);
+assert.strictEqual(Life.nameFromProfile({ profile: { name: 'Now' } }), 'Now');
+const names = Life.mergeNames({ 'tcm-names-a.json': { schema: 2, kind: 'names', names: { '9': { current: 'Now', at: 'JT100' } } } });
+assert.strictEqual(names['9'].current, 'Now');
+
+const St = hooks.Storage;
+const GS = hooks.GistSync;
+GS._ready = true;
+GS._journal = S.emptyJournal('trimdev1');
+GS._flat = null;
+St.set('lifetime_v1', { entries: {} });
+St.set('trained_log', {});
+for (let i = 0; i < 366; i++) St.logTrained('100', 'JT100', 1700000000 + i, { _logId: 'L' + i, man: 1, int: 0, end: 0 });
+assert.strictEqual((St.getTrainedLog()['100'] || []).length, 365);
+assert.strictEqual(St.getEmpAllTimeCount('100'), 366);
+assert.ok(St.get('lifetime_v1', { entries: {} }).entries.L0);
+assert.ok(!(GS._journal.ops || []).some(op => op.op === 'del'), 'the 365 cap must not delete gist history');
+St.noteLifetime({ id: 'D1', empId: '7', name: 'Pat', nameAt: 'Pat', ts: 20, man: 1, int: 0, end: 0 });
+assert.ok(St.backfillLifetimeOwner('42', 'Dir A') >= 1);
+assert.strictEqual(St.get('lifetime_v1').entries.D1.directorId, '42');
+St.mergeLifetimeFile(JSON.stringify({ schema: 2, kind: 'life', ownerId: '77', ownerName: 'Dir B', entries: [{ id: 'D2', empId: '8', name: 'Sam', ts: 21, man: 0, int: 1, end: 0 }] }));
+assert.strictEqual(St.get('lifetime_v1').entries.D2.directorId, '77');
+assert.strictEqual(St.get('lifetime_v1').entries.D2.directorSource, 'file-owner');
+St.mergeLifetimeFile(JSON.stringify({ schema: 2, kind: 'life', ownerId: '99', entries: [{ id: 'D1', empId: '7', ts: 20, man: 1, directorId: '99', directorName: 'Other', directorSource: 'file-owner' }] }));
+assert.strictEqual(St.get('lifetime_v1').entries.D1.directorId, '42');
+
 console.log('dashboard: journal, lifetime, and hosts');
 process.exit(0);

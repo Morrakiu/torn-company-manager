@@ -7,7 +7,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
     function assertGithub(url) {
         const u = new URL(url);
-        if (u.protocol !== 'https:' || u.host !== 'api.github.com') throw new Error('Blocked non-GitHub host');
+        if (u.protocol !== 'https:' || (u.host !== 'api.github.com' && u.host !== 'gist.githubusercontent.com')) throw new Error('Blocked non-GitHub host');
         return u.toString();
     }
     function scrub(text, secrets) {
@@ -32,7 +32,7 @@
     function create(opts) {
         const J = opts.journal;
         const fetchImpl = opts.fetch;
-        async function gh(token, method, url, body) {
+        async function gh(token, method, url, body, rawText) {
             const safe = assertGithub(url);
             const res = await fetchImpl(safe, {
                 method: method,
@@ -51,7 +51,13 @@
                 const msg = (data && data.message) || ('GitHub HTTP ' + res.status);
                 throw new Error(scrub(msg, [token]));
             }
-            return data;
+            return rawText ? text : data;
+        }
+        function fileHash(text) {
+            let h = 5381;
+            const s = String(text || '');
+            for (let i = 0; i < s.length; i++) h = ((h << 5) + h) ^ s.charCodeAt(i);
+            return (h >>> 0).toString(16);
         }
         async function readGist(token, gistId) {
             const data = await gh(token, 'GET', 'https://api.github.com/gists/' + encodeURIComponent(gistId));
@@ -61,6 +67,34 @@
                 if (f && typeof f.content === 'string') files[name] = f.content;
             });
             return { files: files, updated: data.updated_at || '' };
+        }
+        async function readChanged(token, gistId, cached) {
+            const commits = await gh(token, 'GET', 'https://api.github.com/gists/' + encodeURIComponent(gistId) + '/commits?per_page=1');
+            const latest = Array.isArray(commits) && commits[0] ? (commits[0].version || '') : '';
+            if (cached && cached.revision && latest && cached.revision === latest && cached.files) {
+                return { files: cached.files, updated: cached.updated || '', revision: latest, unchanged: true, fileMeta: cached.fileMeta || {} };
+            }
+            const data = await gh(token, 'GET', 'https://api.github.com/gists/' + encodeURIComponent(gistId));
+            const files = {};
+            const fileMeta = {};
+            const names = Object.keys(data.files || {});
+            for (let i = 0; i < names.length; i++) {
+                const name = names[i];
+                const f = data.files[name];
+                if (!f) continue;
+                const prev = cached && cached.fileMeta && cached.fileMeta[name];
+                const prevBody = cached && cached.files && cached.files[name];
+                if (f.truncated && prev && prevBody != null && Number(prev.size) === Number(f.size)) {
+                    files[name] = prevBody;
+                    fileMeta[name] = { size: Number(f.size) || 0, hash: prev.hash || fileHash(prevBody), skipped: true };
+                    continue;
+                }
+                let content = typeof f.content === 'string' ? f.content : '';
+                if (f.truncated && f.raw_url) content = await gh(token, 'GET', f.raw_url, null, true);
+                files[name] = content;
+                fileMeta[name] = { size: Number(f.size) || content.length, hash: fileHash(content) };
+            }
+            return { files: files, updated: data.updated_at || '', revision: latest, unchanged: false, fileMeta: fileMeta };
         }
         function integrate(local, remoteFiles) {
             const parsed = parseFiles(remoteFiles);
@@ -106,7 +140,7 @@
             Object.keys(named || {}).forEach(name => { files[name] = { content: named[name] }; });
             return gh(token, 'PATCH', 'https://api.github.com/gists/' + encodeURIComponent(gistId), { files: files });
         }
-        return { readGist: readGist, integrate: integrate, pushJournal: pushJournal, pushLife: pushLife, parseFiles: parseFiles, scrub: scrub, assertGithub: assertGithub, listRevisions: listRevisions, readRevision: readRevision, backupFiles: backupFiles, patchNamed: patchNamed };
+        return { readGist: readGist, readChanged: readChanged, fileHash: fileHash, integrate: integrate, pushJournal: pushJournal, pushLife: pushLife, parseFiles: parseFiles, scrub: scrub, assertGithub: assertGithub, listRevisions: listRevisions, readRevision: readRevision, backupFiles: backupFiles, patchNamed: patchNamed };
     }
     return { create: create, parseFiles: parseFiles, scrub: scrub, assertGithub: assertGithub };
 });

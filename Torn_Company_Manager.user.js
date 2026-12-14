@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TCM
 // @namespace    TCM
-// @version      11.2.3-beta
+// @version      11.2.4-beta
 // @charset      utf-8
 // @description  Decision-support dashboard for Torn City company directors. Financial tracking, employee effectiveness, training rotation, promotion projections, and recommendations. Company contract steps take one click per move, train, or restore.
 // @author       Morrakiu
@@ -506,7 +506,7 @@
 
 
     const TCM = {
-        VERSION: '11.2.3-beta',
+        VERSION: '11.2.4-beta',
         NS: 'TCM_v2_',
         API_BASE: 'https://api.torn.com',
         API_RATE_LIMIT_MS: 1000,
@@ -1359,10 +1359,14 @@ const processedIds = this.getProcessedLogIds();
                             id: logId || ('ts:' + tsMs + ':' + empId),
                             empId: String(empId),
                             name: empName || '',
+                            nameAt: empName || '',
                             ts: ts,
                             man: statsGained && statsGained.man || 0,
                             int: statsGained && statsGained.int || 0,
-                            end: statsGained && statsGained.end || 0
+                            end: statsGained && statsGained.end || 0,
+                            directorId: String(_tcmGmGet(TCM.NS + 'my_torn_id', '') || ''),
+                            directorName: String(_tcmGmGet(TCM.NS + 'my_torn_name', '') || ''),
+                            directorSource: _tcmGmGet(TCM.NS + 'my_torn_id', '') ? 'key-owner' : ''
                         });
                     } else if (logId && !isDup._logId) {
 
@@ -1374,8 +1378,28 @@ const processedIds = this.getProcessedLogIds();
                 log[empId].push({ date, name: empName || '' });
             }
 
-            if (log[empId].length > 365) log[empId].splice(0, log[empId].length - 365);
+            if (log[empId].length > 365) {
+                const dropped = log[empId].splice(0, log[empId].length - 365);
+                for (let i = 0; i < dropped.length; i++) this._keepTrimmedTrain(empId, dropped[i]);
+            }
             this.set('trained_log', log);
+        },
+        _keepTrimmedTrain(empId, entry) {
+            if (!entry) return;
+            const tsMs = Number(entry.ts) || 0;
+            this.noteLifetime({
+                id: entry._logId || ('ts:' + tsMs + ':' + empId),
+                empId: String(empId),
+                name: entry.name || '',
+                nameAt: entry.name || '',
+                ts: tsMs > 100000000000 ? Math.floor(tsMs / 1000) : tsMs,
+                man: entry.stats && entry.stats.man || 0,
+                int: entry.stats && entry.stats.int || 0,
+                end: entry.stats && entry.stats.end || 0,
+                directorId: String(_tcmGmGet(TCM.NS + 'my_torn_id', '') || ''),
+                directorName: String(_tcmGmGet(TCM.NS + 'my_torn_name', '') || ''),
+                directorSource: _tcmGmGet(TCM.NS + 'my_torn_id', '') ? 'key-owner' : ''
+            });
         },
 
 getEmpTrainLog(empId) {
@@ -1398,8 +1422,17 @@ getEmpTrainLog(empId) {
             uniqueIdx.sort((a, b) => (log[empId][b].ts || 0) - (log[empId][a].ts || 0));
             const toRemove = uniqueIdx.slice(0, Math.max(1, count || 1));
             const toRemoveSet = new Set(toRemove);
+            const removed = log[empId].filter((e, idx) => toRemoveSet.has(idx));
             log[empId] = log[empId].filter((e, idx) => !toRemoveSet.has(idx));
             if (!log[empId].length) delete log[empId];
+            const bag = this.get('lifetime_v1', { entries: {} });
+            const entries = bag.entries || {};
+            removed.forEach(e => {
+                const id = e._logId || ('ts:' + (e.ts || '') + ':' + empId);
+                delete entries[id];
+            });
+            bag.entries = entries;
+            this.set('lifetime_v1', bag);
             this.set('trained_log', log);
             return toRemove.length;
         },
@@ -1413,46 +1446,104 @@ getEmpTrainLog(empId) {
                 id: String(row.id),
                 empId: String(row.empId),
                 name: row.name || (prev && prev.name) || '',
+                nameAt: row.nameAt || (prev && prev.nameAt) || row.name || (prev && prev.name) || '',
                 ts: Number(row.ts) || (prev && prev.ts) || 0,
                 man: Number(row.man) || (prev && prev.man) || 0,
                 int: Number(row.int) || (prev && prev.int) || 0,
                 end: Number(row.end) || (prev && prev.end) || 0,
-                company: row.company != null ? String(row.company) : ((prev && prev.company) || '')
+                company: row.company != null ? String(row.company) : ((prev && prev.company) || ''),
+                directorId: (prev && prev.directorId) || row.directorId || '',
+                directorName: (prev && prev.directorName) || row.directorName || '',
+                directorSource: (prev && prev.directorSource) || row.directorSource || ''
             };
-            if (prev && prev.man === next.man && prev.int === next.int && prev.end === next.end && prev.ts === next.ts && prev.name === next.name) return;
+            if (prev && prev.directorId && row.directorId && String(prev.directorId) !== String(row.directorId)) {
+                if (row.directorSource === 'log') {
+                    next.directorId = String(row.directorId);
+                    next.directorName = row.directorName || '';
+                    next.directorSource = 'log';
+                } else if (!entries[String(row.id) + '|' + row.directorId]) {
+                    entries[String(row.id) + '|' + row.directorId] = Object.assign({}, next, {
+                        id: String(row.id),
+                        directorId: String(row.directorId),
+                        directorName: row.directorName || '',
+                        directorSource: row.directorSource || ''
+                    });
+                    bag.entries = entries;
+                    this.set('lifetime_v1', bag);
+                    return;
+                }
+            }
+            if (prev && prev.man === next.man && prev.int === next.int && prev.end === next.end && prev.ts === next.ts && prev.name === next.name && prev.directorId === next.directorId && prev.nameAt === next.nameAt) return;
             entries[row.id] = next;
-            this.set('lifetime_v1', { entries: entries });
+            bag.entries = entries;
+            this.set('lifetime_v1', bag);
+        },
+        backfillLifetimeOwner(ownerId, ownerName) {
+            const id = String(ownerId || '');
+            if (!id) return 0;
+            const bag = this.get('lifetime_v1', { entries: {} });
+            bag.ownerId = id;
+            bag.ownerName = ownerName || bag.ownerName || '';
+            let n = 0;
+            Object.keys(bag.entries || {}).forEach(key => {
+                const row = bag.entries[key];
+                if (!row || row.directorId) return;
+                row.directorId = id;
+                row.directorName = bag.ownerName;
+                row.directorSource = 'key-owner';
+                n++;
+            });
+            this.set('lifetime_v1', bag);
+            return n;
         },
         mergeLifetimeFile(text) {
             let parsed = null;
             try { parsed = JSON.parse(text); } catch (e) { return 0; }
-            if (!parsed || parsed.schema !== 2) return 0;
-            const lists = [];
-            if (Array.isArray(parsed.entries)) lists.push(parsed.entries);
-            if (parsed.kind === 'life-index' && Array.isArray(parsed.parts)) return 0;
+            if (!parsed || parsed.schema !== 2 || parsed.kind === 'life-index') return 0;
+            const ownerId = String(parsed.ownerId || '');
+            const ownerName = parsed.ownerName || '';
             let n = 0;
-            for (let i = 0; i < lists.length; i++) {
-                for (let k = 0; k < lists[i].length; k++) {
-                    const row = lists[i][k];
-                    if (!row || !row.id) continue;
-                    const before = (this.get('lifetime_v1', { entries: {} }).entries || {})[row.id];
-                    this.noteLifetime(row);
-                    const after = (this.get('lifetime_v1', { entries: {} }).entries || {})[row.id];
-                    if (!before || (after && (before.man !== after.man || before.int !== after.int || before.end !== after.end))) n++;
+            (parsed.entries || []).forEach(row => {
+                if (!row || !row.id) return;
+                const copy = Object.assign({}, row);
+                if (!copy.directorId && ownerId) {
+                    copy.directorId = ownerId;
+                    copy.directorName = copy.directorName || ownerName;
+                    copy.directorSource = copy.directorSource || 'file-owner';
                 }
-            }
+                this.noteLifetime(copy);
+                n++;
+            });
+            if (parsed.names && typeof parsed.names === 'object') this.mergeNameMap(parsed.names);
             return n;
+        },
+        mergeNameMap(names) {
+            const bag = this.get('lifetime_v1', { entries: {} });
+            bag.names = bag.names || {};
+            Object.keys(names || {}).forEach(id => {
+                const rec = names[id] || {};
+                const prev = bag.names[id] || { current: '', at: '' };
+                if (rec.current) prev.current = rec.current;
+                if (rec.at && !prev.at) prev.at = rec.at;
+                bag.names[id] = prev;
+            });
+            this.set('lifetime_v1', bag);
         },
         lifetimeFiles(deviceId) {
             const bag = this.get('lifetime_v1', { entries: {} });
             const rows = Object.keys(bag.entries || {}).map(id => bag.entries[id]);
             rows.sort((a, b) => (a.ts || 0) - (b.ts || 0) || String(a.id).localeCompare(String(b.id)));
+            const owner = {
+                ownerId: bag.ownerId || String(_tcmGmGet(TCM.NS + 'my_torn_id', '') || ''),
+                ownerName: bag.ownerName || String(_tcmGmGet(TCM.NS + 'my_torn_name', '') || ''),
+                names: bag.names || {}
+            };
             const CHUNK = 1800;
             const parts = [];
             if (rows.length <= CHUNK) {
                 parts.push({
                     name: 'tcm-life-' + deviceId + '.json',
-                    body: { schema: 2, kind: 'life', deviceId: deviceId, entries: rows }
+                    body: Object.assign({ schema: 2, kind: 'life', deviceId: deviceId, entries: rows }, owner)
                 });
                 return parts;
             }
@@ -1462,7 +1553,7 @@ getEmpTrainLog(empId) {
                 names.push(name);
                 parts.push({
                     name: name,
-                    body: { schema: 2, kind: 'life', deviceId: deviceId, part: names.length - 1, entries: rows.slice(i, i + CHUNK) }
+                    body: Object.assign({ schema: 2, kind: 'life', deviceId: deviceId, part: names.length - 1, entries: rows.slice(i, i + CHUNK) }, owner)
                 });
             }
             parts.unshift({
@@ -1527,10 +1618,17 @@ getTodayTrained() {
 
 
         getEmpAllTimeCount(empId, sinceDate) {
-            const entries = (this.getTrainedLog()[empId] || [])
-                .filter(e => e.ts && (!sinceDate || e.date >= sinceDate));
+            const rows = [];
+            (this.getTrainedLog()[String(empId)] || []).forEach(e => rows.push(e));
+            const life = (this.get('lifetime_v1', { entries: {} }).entries) || {};
+            Object.keys(life).forEach(id => {
+                const row = life[id];
+                if (!row || String(row.empId) !== String(empId) || !row.ts) return;
+                const tsMs = Number(row.ts) > 100000000000 ? Number(row.ts) : Number(row.ts) * 1000;
+                rows.push({ date: new Date(tsMs).toISOString().slice(0, 10), ts: tsMs, _logId: String(row.id || id) });
+            });
             const seen = new Set();
-            return entries.filter(e => {
+            return rows.filter(e => e.ts && (!sinceDate || e.date >= sinceDate)).filter(e => {
                 const key = e._logId || e.ts;
                 if (seen.has(key)) return false;
                 seen.add(key);
@@ -4052,7 +4150,11 @@ function runCapture() {
             if (this.IGNORE.has(key) || !this.TRACK.has(key)) return;
             const next = GistJournal.flatten(this._collect());
             const prev = this._flat || next;
-            const raw = GistJournal.diff(prev, next);
+            const life = (Storage.get('lifetime_v1', { entries: {} }).entries) || {};
+            const raw = GistJournal.diff(prev, next).filter(op => {
+                if (!op || op.op !== 'del' || String(op.path).indexOf('log/') !== 0) return true;
+                return !this._lifetimeKeepsLog(op.path, prev[op.path], life);
+            });
             this._flat = next;
             if (!raw.length) return;
             this._journal = GistJournal.append(this._journal, raw);
@@ -4191,7 +4293,7 @@ function runCapture() {
             ) : '';
             return '<div class="tcm-notice" style="font-size:11px;line-height:1.55;margin-bottom:8px;">' +
                 'Sync uses a <strong>private GitHub Gist</strong>, one journal file per device (<code>tcm-j-….json</code>). ' +
-                'This device never writes another device\'s journal. Lifetime trains are a separate <code>tcm-life-….json</code> file so older builds leave them alone. ' +
+                'This device never writes another device\'s journal. Lifetime trains stay in <code>tcm-life-….json</code>, which older builds ignore. Each train keeps the director who owned that log. The 365-row screen cap does not delete gist history. ' +
                 'Create a token with <strong>gist scope only</strong> (classic) or a fine-grained token with ' +
                 '<strong>Gists: Read and write</strong>. The token stays on this device. API keys are not synced. ' +
                 'Upgrade every device to this version before editing on more than one of them.</div>' +
@@ -4498,16 +4600,36 @@ function runCapture() {
             this._markOk(cfg, this._lastUpdatedAt || '');
             return { pushed: true, conflicts: this._conflicts.length };
         },
+        _lifetimeKeepsLog(path, prevRow, life) {
+            const bits = String(path || '').split('/');
+            const emp = GistJournal.dec(bits[1] || '');
+            const seg = GistJournal.dec(bits[2] || '');
+            if (life[seg]) return true;
+            const keys = Object.keys(life || {});
+            for (let i = 0; i < keys.length; i++) {
+                const row = life[keys[i]];
+                if (!row || String(row.empId) !== String(emp)) continue;
+                if (String(row.id) === seg || String(keys[i]) === seg) return true;
+                if (prevRow && prevRow._logId && String(prevRow._logId) === String(row.id)) return true;
+            }
+            return false;
+        },
         _absorbLife(files) {
             const names = Object.keys(files || {});
             for (let i = 0; i < names.length; i++) {
-                if (names[i].indexOf('tcm-life-') !== 0) continue;
-                Storage.mergeLifetimeFile(files[names[i]]);
+                if (names[i].indexOf('tcm-life-') === 0) Storage.mergeLifetimeFile(files[names[i]]);
+                if (names[i].indexOf('tcm-names-') === 0) {
+                    let parsed = null;
+                    try { parsed = JSON.parse(files[names[i]]); } catch (e) { parsed = null; }
+                    if (parsed && parsed.names) Storage.mergeNameMap(parsed.names);
+                }
             }
         },
         async _publishLife(cfg, known) {
             const id = this.deviceId();
             const parts = Storage.lifetimeFiles(id);
+            const bag = Storage.get('lifetime_v1', { entries: {} });
+            parts.push({ name: 'tcm-names-' + id + '.json', body: { schema: 2, kind: 'names', deviceId: id, names: bag.names || {} } });
             const upload = {};
             for (let i = 0; i < parts.length; i++) {
                 const text = GistJournal.canon(parts[i].body);
@@ -19714,11 +19836,17 @@ const wrap = tcmById('tcm-wrap');
 
 async _ensureMyTornId() {
             const cached = _tcmGmGet(TCM.NS + 'my_torn_id', '');
-            if (cached) return cached;
+            if (cached) {
+                Storage.backfillLifetimeOwner(cached, _tcmGmGet(TCM.NS + 'my_torn_name', ''));
+                return cached;
+            }
             try {
                 const r = await API.getMyTornId();
                 const id = String(r?.player_id || '');
+                const name = String(r?.name || '');
                 if (id) _tcmGmSet(TCM.NS + 'my_torn_id', id);
+                if (name) _tcmGmSet(TCM.NS + 'my_torn_name', name);
+                if (id) Storage.backfillLifetimeOwner(id, name);
                 return id;
             } catch (e) {
                 console.warn('[TCM] Could not resolve own Torn ID:', e);

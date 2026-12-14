@@ -2,7 +2,7 @@
 
 Tampermonkey and Torn PDA userscript for company directors on [Torn](https://www.torn.com).
 
-**Version:** 11.2.3-beta  
+**Version:** 11.2.4-beta  
 **Author:** Morrakiu  
 **Install / updates:** [Torn_Company_Manager.user.js](./Torn_Company_Manager.user.js) on branch `Morrakiu-TCM-Beta`
 
@@ -82,13 +82,15 @@ Torn's scripting rule, on the rules page and in bogie's 26 January 2026 clarific
 
 ## Web dashboard
 
-`dashboard/` is a static page. It has no server. The Torn API key and GitHub token stay in the browser and are sent only to `api.torn.com` and `api.github.com`. The page never calls `www.torn.com` for trains, position changes, or other company actions. Those stay in the userscript, one press at a time. The dashboard links to the company page instead.
+`dashboard/` is a static page. It has no server. The Torn API key and GitHub token stay in the browser and are sent only to `api.torn.com`, `api.github.com`, and, for a truncated gist file, `gist.githubusercontent.com`. The page never calls `www.torn.com` for trains, position changes, or other company actions. Those stay in the userscript, one press at a time. The dashboard links to the company page instead.
 
 Open `dashboard/index.html` locally, or turn on GitHub Pages for this repository: Settings → Pages → deploy from branch `Morrakiu-TCM-Beta` → folder `/ (root)`. The page is then `https://morrakiu.github.io/torn-company-manager/dashboard/`. Pages was not enabled from this change, so that URL is not live until the repository setting is saved.
 
 Use the same private gist id as the script. The dashboard is its own device (`tcm-j-<id>.json`) and uses the same schema 2 journal, Lamport order, and conflict list. Lifetime trains are not stuffed into that journal. They are stored in `tcm-life-<device>.json`, split into `tcm-life-<device>-pN.json` after 1,800 rows. Older script versions do not read or delete those files. 11.2.0 reads them, merges by log id, and adds trains it has already imported. The lifetime file does not change the train count in the journal. 11.2.0's first gist sync could, because it treated every journal field this browser had not loaded as a delete. That removed train rows and also contract fields such as the employee, price, preferred stat, and totals, while a payment path that was still present kept the card on screen with the name missing. 11.2.1 stopped new deletes and put train rows back. It does not repair contract fields, and that repair is not marked done. 11.2.3 puts back every other field too, including contracts, settings, and rotation, when the deleting device never wrote that field. A device that already synced on 11.2.1 still does this on the next open. The open tab refreshes after the restore. On sync, the script or the dashboard writes a `tcm-backup-` file first, then appends those restores. A delete by the device that wrote the field is kept. A missing contract name is shown as the employee name, the employee id, or `Contract` plus the id. It is never the word "undefined".
 
-If a count or a contract is still wrong after 11.2.2 has synced, open the dashboard Sync page and choose List gist history. Preview shows the deduped train count in that revision. Restore writes another backup, then copies that revision's journal files forward. It does not delete gist files. You can also open `https://gist.github.com/<gist id>/revisions` while signed into GitHub and read an older copy there. Do not sync from 11.2.0 after you restore.
+11.2.4 keeps a director on each lifetime row: the owner of the API key whose user log contained that train, unless the log itself names a director. A later director is not written onto older rows. Player names are cached in `tcm-names-<device>.json`, which older builds ignore. The script's on-screen train list still drops past 365 rows per employee, but those rows stay in the lifetime file and are not deleted from the gist. The count uses the full deduped history. The dashboard stores Torn logs, company snapshots, names, the folded journal, and lifetime rows in this browser's IndexedDB. Opening the page shows that cache with no network request. The next log pull starts at the newest cached time, overlaps one day, skips duplicate log ids, and backfills gaps left by an interrupted pull. If the gist's latest revision is unchanged, the file bodies are not downloaded again. Export and import stay on this device. Clear cache asks first and does not change the gist. An empty cache does not delete gist fields.
+
+If a count or a contract is still wrong after 11.2.3 has synced, open the dashboard Sync page and choose List gist history. Preview shows the deduped train count in that revision. Restore writes another backup, then copies that revision's journal files forward. It does not delete gist files. You can also open `https://gist.github.com/<gist id>/revisions` while signed into GitHub and read an older copy there. Do not sync from 11.2.0 after you restore.
 
 The lifetime pull walks Torn API v2 `user/log?log=6263` from the present back to the oldest page Torn returns, follows the same nanostamp cursor as the script, waits on code 5, and skips duplicate log ids. The key must include **user → log** (or Full Access). A company-only key can still load the overview.
 
@@ -108,6 +110,7 @@ node tools/tcm-contract-start-dom-test.js
 node tools/tcm-company-clicks-test.js
 node tools/tcm-api-key-test.js
 node tools/tcm-dashboard-test.js
+node tools/tcm-cache-test.js
 node tools/build-min-userscript.js
 ```
 

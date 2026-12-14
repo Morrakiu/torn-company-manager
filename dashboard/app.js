@@ -3,16 +3,23 @@
     const Life = window.TCMLife;
     const Torn = window.TCMTorn.create({ minGapMs: 1100 });
     const Sync = window.TCMSync.create({ journal: J, fetch: fetch });
+    const Coverage = window.TCMCoverage;
+    const Cache = window.TCMCache.create();
     const VIEWS = ['overview', 'employees', 'funds', 'contracts', 'trains', 'lifetime', 'sync', 'settings'];
     const state = {
         company: null,
         life: {},
+        names: {},
+        coverage: null,
+        snapshots: [],
+        gistFiles: null,
         cursor: null,
         flat: {},
         journal: null,
         conflicts: [],
         status: '',
-        error: ''
+        error: '',
+        cacheInfo: null
     };
 
     function vaultGet(k) { try { return localStorage.getItem('tcmDash.' + k) || ''; } catch (e) { return ''; } }
@@ -28,14 +35,50 @@
     }
     function loadLocal() {
         try { state.life = JSON.parse(vaultGet('life') || '{}') || {}; } catch (e) { state.life = {}; }
+        try { state.names = JSON.parse(vaultGet('names') || '{}') || {}; } catch (e) { state.names = {}; }
+        try { state.coverage = JSON.parse(vaultGet('coverage') || 'null'); } catch (e) { state.coverage = null; }
         try { state.journal = JSON.parse(vaultGet('journal') || 'null'); } catch (e) { state.journal = null; }
         try { state.flat = JSON.parse(vaultGet('flat') || '{}') || {}; } catch (e) { state.flat = {}; }
         try { state.company = JSON.parse(vaultGet('company') || 'null'); } catch (e) { state.company = null; }
         try { state.cursor = JSON.parse(vaultGet('cursor') || 'null'); } catch (e) { state.cursor = null; }
         if (!state.journal) state.journal = J.emptyJournal(deviceId());
     }
-    function saveLife() { vaultSet('life', JSON.stringify(state.life)); }
-    function saveJournal() { vaultSet('journal', JSON.stringify(state.journal)); vaultSet('flat', JSON.stringify(state.flat)); }
+    function saveLife() {
+        vaultSet('life', JSON.stringify(state.life));
+        vaultSet('names', JSON.stringify(state.names || {}));
+        vaultSet('coverage', JSON.stringify(state.coverage || null));
+        persistCache();
+    }
+    function saveJournal() {
+        vaultSet('journal', JSON.stringify(state.journal));
+        vaultSet('flat', JSON.stringify(state.flat));
+        persistCache();
+    }
+    function bundle() {
+        return {
+            life: state.life, names: state.names, logs: [], snapshots: state.snapshots || [],
+            flat: state.flat, journal: state.journal, conflicts: state.conflicts, company: state.company,
+            coverage: state.coverage, files: (state.gistFiles && state.gistFiles.files) || {},
+            fileMeta: (state.gistFiles && state.gistFiles.fileMeta) || {},
+            revision: (state.gistFiles && state.gistFiles.revision) || '', lastSync: state.status || ''
+        };
+    }
+    function persistCache() {
+        Cache.save(bundle()).then(bytes => { state.cacheInfo = Cache.statusFrom(Object.assign(bundle(), { bytes: bytes })); }).catch(() => {});
+    }
+    function applyBundle(b) {
+        if (!b) return;
+        state.life = b.life || state.life || {};
+        state.names = b.names || state.names || {};
+        state.snapshots = b.snapshots || [];
+        state.flat = b.flat || state.flat || {};
+        state.journal = b.journal || state.journal;
+        state.conflicts = b.conflicts || [];
+        state.company = b.company || state.company;
+        state.coverage = b.coverage || state.coverage;
+        state.gistFiles = { files: b.files || {}, fileMeta: b.fileMeta || {}, revision: b.revision || '', updated: '' };
+        state.cacheInfo = Cache.statusFrom(b);
+    }
     function employees() {
         const raw = (state.company && (state.company.company_employees || state.company.employees)) || {};
         return Object.keys(raw).map(id => Object.assign({ id: String(id) }, raw[id]));
@@ -120,21 +163,32 @@
         const stat = (document.getElementById('f-stat') && document.getElementById('f-stat').value) || '';
         const from = (document.getElementById('f-from') && document.getElementById('f-from').value) || '';
         const to = (document.getElementById('f-to') && document.getElementById('f-to').value) || '';
+        const director = (document.getElementById('f-dir') && document.getElementById('f-dir').value) || '';
         const current = {};
-        employees().forEach(e => { current[String(e.id)] = true; });
-        const agg = Life.aggregate(state.life, { empId: emp, stat: stat, from: from, to: to, currentIds: current });
-        const opts = agg.players.map(p => '<option value="' + esc(p.empId) + '">' + esc(p.name || p.empId) + '</option>').join('');
+        employees().forEach(e => { current[String(e.id)] = true; if (e.name) Life.rememberName(state.names, String(e.id), e.name, ''); });
+        const agg = Life.aggregate(state.life, { empId: emp, stat: stat, from: from, to: to, directorId: director, currentIds: current, names: state.names });
+        const dirs = {};
+        Object.keys(state.life).forEach(id => { const row = state.life[id]; if (row && row.directorId) dirs[row.directorId] = row.directorName || row.directorId; });
+        const dirOpts = Object.keys(dirs).map(id => '<option value="' + esc(id) + '"' + (id === director ? ' selected' : '') + '>' + esc(dirs[id]) + ' [' + esc(id) + ']</option>').join('');
+        const opts = agg.players.map(p => '<option value="' + esc(p.empId) + '"' + (p.empId === emp ? ' selected' : '') + '>' + esc(p.name || p.empId) + '</option>').join('');
+        const detail = (agg.rows || []).slice().sort((a, b) => (b.ts || 0) - (a.ts || 0)).slice(0, 300).map(r => {
+            const when = new Date((Number(r.ts) > 100000000000 ? Number(r.ts) : Number(r.ts) * 1000)).toISOString().slice(0, 10);
+            return '<tr><td>' + esc(Life.displayName(r, state.names)) + '</td><td>' + esc(r.directorName || 'Unknown') + (r.directorId ? ' [' + esc(r.directorId) + ']' : '') + '</td><td>' + r.man + '/' + r.int + '/' + r.end + '</td><td>' + esc(when) + '</td></tr>';
+        }).join('');
         const rows = agg.players.map(p => '<tr><td>' + esc(p.name || p.empId) + (p.former ? ' <span class="former">former</span>' : '') + '</td><td>' + p.trains + '</td><td>' + p.man + '</td><td>' + p.int + '</td><td>' + p.end + '</td></tr>').join('');
-        return '<div class="row"><button class="primary" id="pull-life">Pull lifetime log</button>' +
+        return '<div class="row"><button class="primary" id="pull-life">Pull lifetime log</button><button id="resolve-names">Resolve names</button>' +
             '<label>From <input id="f-from" type="date" value="' + esc(from) + '"></label>' +
             '<label>To <input id="f-to" type="date" value="' + esc(to) + '"></label>' +
             '<select id="f-emp"><option value="">All players</option>' + opts + '</select>' +
-            '<select id="f-stat"><option value="">All stats</option><option value="man">MAN</option><option value="int">INT</option><option value="end">END</option></select>' +
+            '<select id="f-stat"><option value="">All stats</option><option value="man"' + (stat === 'man' ? ' selected' : '') + '>MAN</option><option value="int"' + (stat === 'int' ? ' selected' : '') + '>INT</option><option value="end"' + (stat === 'end' ? ' selected' : '') + '>END</option></select>' +
+            '<select id="f-dir"><option value="">All directors</option>' + dirOpts + '</select>' +
             '<button id="apply-filter">Filter</button></div>' +
-            '<p class="notice">Needs a key that can read <strong>user logs</strong> (custom key with user → log, or Full Access). Torn code 5 waits and retries. Former employees stay in the history.</p>' +
-            '<div class="card"><div class="k">Trains in view</div><div class="v">' + agg.total + '</div><canvas id="chart" width="800" height="180"></canvas></div>' +
+            '<p class="notice">Log 6263 is the key owner\'s user log. It names the employee, not the director. The director column is that key owner, unless the log itself includes a director id. A later director is not copied onto older rows. Names come from the log, the roster, then a throttled profile lookup. A missing name stays as the player id. <strong>' + agg.total + '</strong> deduped trains in this filter.</p>' +
+            '<div class="card"><canvas id="chart" width="800" height="180"></canvas></div>' +
             '<table><thead><tr><th>Player</th><th>Trains</th><th>MAN</th><th>INT</th><th>END</th></tr></thead><tbody>' +
-            (rows || '<tr><td colspan="5">Nothing in this filter.</td></tr>') + '</tbody></table>';
+            (rows || '<tr><td colspan="5">Nothing in this filter.</td></tr>') + '</tbody></table>' +
+            '<table><thead><tr><th>Player</th><th>Director at the time</th><th>MAN/INT/END</th><th>Date</th></tr></thead><tbody>' +
+            (detail || '<tr><td colspan="4">Nothing in this filter.</td></tr>') + '</tbody></table>';
     }
     function drawChart(months) {
         const c = document.getElementById('chart');
@@ -151,8 +205,17 @@
     }
     function syncView() {
         const rows = (state.conflicts || []).map(c => '<tr><td>' + esc(c.path) + '</td><td>' + esc(c.keptDevice) + '</td><td>' + esc(c.kept == null ? 'deleted' : JSON.stringify(c.kept)).slice(0, 80) + '</td></tr>').join('');
+        const info = state.cacheInfo || Cache.statusFrom(bundle());
+        const rangeText = (info.ranges || []).map(r => r.from + '–' + r.to).join(', ') || 'none yet';
+        const openText = info.open ? (' resume ' + info.open.from + '–' + info.open.to) : '';
         return '<div class="row"><button class="primary" id="sync-now">Sync gist</button><button id="list-revs">List gist history</button></div>' +
-            '<p class="notice">This browser is its own device. Sync publishes only this device\'s journal and lifetime files. It does not delete another device\'s trains. A saved key and token stay in this browser. GitHub also keeps older gist revisions at <code>https://gist.github.com/</code> plus your gist id, then Revisions.</p>' +
+            '<div class="card"><div class="k">Local cache</div><div class="v" style="font-size:16px;">' + esc(info.bytes || 0) + ' bytes</div>' +
+            '<p class="notice">Last sync ' + esc(info.lastSync || 'never') + '. Coverage ' + esc(rangeText + openText) + '. ' +
+            esc(info.logs || 0) + ' lifetime rows, ' + esc(info.names || 0) + ' names, ' + esc(info.snapshots || 0) + ' company snapshots. This stays in this browser.</p>' +
+            '<div class="row"><button id="cache-export">Export</button><label><input id="cache-secrets" type="checkbox"> Include secrets</label>' +
+            '<button id="cache-import">Import</button><input id="cache-file" type="file" accept="application/json">' +
+            '<button id="cache-clear">Clear cache</button></div></div>' +
+            '<p class="notice">This browser is its own device. Sync publishes only this device\'s journal and lifetime files. An empty cache does not delete gist fields. A saved key and token stay in this browser. GitHub also keeps older gist revisions at <code>https://gist.github.com/</code> plus your gist id, then Revisions.</p>' +
             '<div id="rev-list"></div>' +
             '<table><thead><tr><th>Conflict path</th><th>Kept device</th><th>Kept value</th></tr></thead><tbody>' +
             (rows || '<tr><td colspan="3">No open conflicts.</td></tr>') + '</tbody></table>';
@@ -199,6 +262,14 @@
         if (load) load.onclick = () => loadCompany().catch(showFail);
         const pull = document.getElementById('pull-life');
         if (pull) pull.onclick = () => pullLifetime().catch(showFail);
+        const namesBtn = document.getElementById('resolve-names');
+        if (namesBtn) namesBtn.onclick = () => resolveNames().catch(showFail);
+        const exp = document.getElementById('cache-export');
+        if (exp) exp.onclick = exportCache;
+        const imp = document.getElementById('cache-import');
+        if (imp) imp.onclick = () => importCache().catch(showFail);
+        const clr = document.getElementById('cache-clear');
+        if (clr) clr.onclick = () => clearCache().catch(showFail);
         const filter = document.getElementById('apply-filter');
         if (filter) filter.onclick = render;
         const sync = document.getElementById('sync-now');
@@ -228,6 +299,8 @@
                 const data = await Torn.call('https://api.torn.com/company/?selections=' + attempts[i] + '&key=' + encodeURIComponent(key));
                 state.company = data;
                 vaultSet('company', JSON.stringify(data));
+                const snap = { id: new Date().toISOString(), at: Date.now(), company: data };
+                state.snapshots = (state.snapshots || []).concat([snap]).slice(-120);
                 state.status = 'Company loaded';
                 state.error = '';
                 location.hash = '#overview';
@@ -244,19 +317,30 @@
     async function pullLifetime() {
         const key = vaultGet('apiKey');
         if (!key) throw { code: 1, message: 'No API key.' };
+        const owner = await keyOwner(key);
         state.status = 'Reading user log 6263…';
         render();
         const now = Math.floor(Date.now() / 1000);
-        const fromTs = state.cursor && state.cursor.complete ? Math.max(0, (state.cursor.newest || now) - 86400) : 0;
-        let toTs = now;
-        let nano = '';
+        const jobs = Coverage.planLogJobs(state.coverage, now, 86400);
+        let pages = 0;
+        for (let j = 0; j < jobs.length; j++) pages += await pageLogJob(key, owner, jobs[j]);
+        state.cursor = { complete: !state.coverage || !state.coverage.open, newest: now, pages: pages };
+        vaultSet('cursor', JSON.stringify(state.cursor));
+        saveLife();
+        state.status = 'Lifetime log updated (' + pages + ' pages)';
+        state.error = '';
+        await pushLife().catch(() => {});
+        render();
+    }
+    async function pageLogJob(key, owner, job) {
+        let toTs = job.cursorTo == null ? job.to : job.cursorTo;
+        let nano = job.nanostamp || '';
         let pages = 0;
         let guard = 0;
         while (guard++ < 500) {
-            const url = Life.query(key, fromTs, toTs, nano);
-            const data = await Torn.call(url);
+            const data = await Torn.call(Life.query(key, job.from, toTs, nano));
             const entries = Life.listEntries(data);
-            Life.ingest(state.life, entries);
+            Life.ingest(state.life, entries, owner);
             pages++;
             let oldest = null;
             let oldestCount = 0;
@@ -266,21 +350,52 @@
                 if (oldest == null || ts < oldest) { oldest = ts; oldestCount = 1; }
                 else if (ts === oldest) oldestCount++;
             });
-            if (oldest != null && oldest <= fromTs) break;
-            if (entries.length < 100) break;
-            const next = Life.nextPage(data, {
-                toTs: nano ? null : toTs, nanostamp: nano, fromTs: fromTs,
+            const finished = (oldest != null && oldest <= job.from) || entries.length < 100;
+            const next = finished ? null : Life.nextPage(data, {
+                toTs: nano ? null : toTs, nanostamp: nano, fromTs: job.from,
                 entryCount: entries.length, oldest: oldest, oldestCount: oldestCount, pageSize: 100
             });
-            if (!next) break;
+            if (!next) {
+                state.coverage = Coverage.noteCoverage(state.coverage, job, { interrupted: false, oldest: oldest, newest: job.to });
+                saveLife();
+                break;
+            }
             toTs = next.toTs == null ? toTs : next.toTs;
             nano = next.nanostamp || '';
-            state.status = 'Log page ' + pages;
+            state.coverage = Coverage.noteCoverage(state.coverage, job, { interrupted: true, oldest: oldest, cursorTo: toTs, nanostamp: nano, newest: job.to });
+            saveLife();
+            state.status = 'Log page ' + pages + ' (' + job.reason + ')';
         }
-        state.cursor = { complete: true, newest: now, pages: pages };
-        vaultSet('cursor', JSON.stringify(state.cursor));
+        return pages;
+    }
+    function ownerFromVault() { return { id: vaultGet('ownerId'), name: vaultGet('ownerName') }; }
+    async function keyOwner(key) {
+        const data = await Torn.call('https://api.torn.com/user/?selections=basic&key=' + encodeURIComponent(key));
+        const id = String(data.player_id || (data.profile && data.profile.id) || '');
+        const name = Life.nameFromProfile(data);
+        if (id) vaultSet('ownerId', id);
+        if (name) vaultSet('ownerName', name);
+        return { id: id, name: name };
+    }
+    async function resolveNames() {
+        const key = vaultGet('apiKey');
+        if (!key) throw { code: 1, message: 'No API key.' };
+        const roster = {};
+        employees().forEach(e => { if (e.name) { Life.rememberName(state.names, String(e.id), e.name, ''); roster[String(e.id)] = e; } });
+        const need = Life.missingNameIds(state.life, state.names, roster);
+        state.status = 'Looking up ' + Math.min(need.length, 40) + ' names';
+        render();
+        for (let i = 0; i < need.length && i < 40; i++) {
+            try {
+                const data = await Torn.call('https://api.torn.com/user/' + encodeURIComponent(need[i]) + '?selections=profile&key=' + encodeURIComponent(key));
+                const found = Life.nameFromProfile(data);
+                if (found) Life.rememberName(state.names, need[i], found, '');
+            } catch (e) {
+                if (Number(e.code) === 5) throw e;
+            }
+        }
         saveLife();
-        state.status = 'Lifetime log updated (' + pages + ' pages)';
+        state.status = 'Names updated';
         state.error = '';
         await pushLife().catch(() => {});
         render();
@@ -303,7 +418,7 @@
         const gistId = vaultGet('gistId');
         if (!token || !gistId) { state.error = 'Add a GitHub token and gist id. They stay in this browser.'; render(); return; }
         state.status = 'Reading gist…';
-        const remote = await Sync.readGist(token, gistId);
+        const remote = await Sync.readChanged(token, gistId, state.gistFiles);
         const merged = Sync.integrate(state.journal, remote.files);
         const edits = window.TCMRepair.localEdits(J, merged.flat, state.flat);
         let journal = merged.journal;
@@ -328,8 +443,10 @@
             state.conflicts = again.conflicts;
         }
         state.life = Life.mergeFiles(remote.files);
+        state.names = Object.assign(state.names || {}, Life.mergeNames(remote.files));
         const localLife = Life.mergeFiles(lifeFileMap());
-        Life.ingest(state.life, Object.keys(localLife).map(id => localLife[id]));
+        Life.ingest(state.life, Object.keys(localLife).map(id => localLife[id]), ownerFromVault());
+        state.gistFiles = { files: remote.files, fileMeta: remote.fileMeta || {}, revision: remote.revision || '', updated: remote.updated || '' };
         saveJournal();
         saveLife();
         await Sync.pushJournal(token, gistId, state.journal);
@@ -385,7 +502,9 @@
         render();
     }
     function lifeFileMap() {
-        const parts = Life.shard(deviceId(), state.life);
+        const who = ownerFromVault();
+        const parts = Life.shard(deviceId(), state.life, { ownerId: who.id, ownerName: who.name });
+        parts.push(Life.namesFile(deviceId(), state.names || {}));
         const files = {};
         parts.forEach(p => { files[p.name] = JSON.stringify(p.body); });
         return files;
@@ -394,10 +513,68 @@
         const token = vaultGet('ghToken');
         const gistId = vaultGet('gistId');
         if (!token || !gistId) return;
-        await Sync.pushLife(token, gistId, Life.shard(deviceId(), state.life));
+        const who = ownerFromVault();
+        const parts = Life.shard(deviceId(), state.life, { ownerId: who.id, ownerName: who.name });
+        parts.push(Life.namesFile(deviceId(), state.names || {}));
+        await Sync.pushLife(token, gistId, parts);
+    }
+    function exportCache() {
+        const include = !!(document.getElementById('cache-secrets') && document.getElementById('cache-secrets').checked);
+        const body = Cache.exportBundle(bundle(), { includeSecrets: include, secrets: [vaultGet('apiKey'), vaultGet('ghToken')] });
+        const blob = new Blob([JSON.stringify(body)], { type: 'application/json' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'tcm-cache.json';
+        a.click();
+    }
+    async function importCache() {
+        const input = document.getElementById('cache-file');
+        const file = input && input.files && input.files[0];
+        if (!file) throw new Error('Choose a cache file first.');
+        const text = await file.text();
+        const data = JSON.parse(text);
+        applyBundle(data);
+        if (!state.journal) state.journal = J.emptyJournal(deviceId());
+        saveJournal();
+        saveLife();
+        state.status = 'Cache imported on this device';
+        state.error = '';
+        render();
+    }
+    async function clearCache() {
+        if (!window.confirm('Clear the local cache on this device? The gist is not changed.')) return;
+        await Cache.clear();
+        state.life = {};
+        state.names = {};
+        state.coverage = null;
+        state.snapshots = [];
+        state.company = null;
+        state.flat = {};
+        state.journal = J.emptyJournal(deviceId());
+        state.conflicts = [];
+        state.gistFiles = null;
+        state.cacheInfo = Cache.statusFrom(bundle());
+        vaultSet('life', '{}');
+        vaultSet('names', '{}');
+        vaultSet('coverage', 'null');
+        vaultSet('company', 'null');
+        vaultSet('journal', JSON.stringify(state.journal));
+        vaultSet('flat', '{}');
+        state.status = 'Local cache cleared';
+        state.error = '';
+        render();
     }
 
     loadLocal();
     window.addEventListener('hashchange', render);
     render();
+    Cache.persist().catch(() => {});
+    Cache.load().then(saved => {
+        if (!saved) return;
+        const has = saved.company || (saved.journal && saved.flat && Object.keys(saved.flat).length) || Object.keys(saved.life || {}).length;
+        if (!has) return;
+        applyBundle(saved);
+        if (!state.journal) state.journal = J.emptyJournal(deviceId());
+        render();
+    }).catch(() => {});
 })();
