@@ -1,6 +1,6 @@
 /* App shell only. Torn and GitHub requests are not intercepted.
    Network-first so a new deploy replaces a cached broken build. */
-const CACHE = 'tcm-shell-11.2.9';
+const CACHE = 'tcm-shell-11.2.10';
 const SHELL = [
     './',
     './index.html',
@@ -16,6 +16,7 @@ const SHELL = [
     './lib/cache.js',
     './lib/autosync.js',
     './lib/speed.js',
+    './lib/usage.js',
     './lib/contracts.js'
 ];
 self.addEventListener('install', function (event) {

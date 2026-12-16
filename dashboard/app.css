@@ -7,6 +7,17 @@ nav { display:flex; gap:6px; flex-wrap:wrap; }
 nav a { color:var(--muted); text-decoration:none; padding:4px 8px; border-radius:4px; border:1px solid transparent; }
 nav a.on, nav a:hover { color:var(--text); border-color:var(--line); }
 .pill { margin-left:auto; font-size:12px; color:var(--muted); }
+.meter { display:flex; align-items:center; gap:8px; min-width:160px; margin-left:auto; }
+.meter-track { position:relative; flex:1; height:10px; background:#111827; border:1px solid var(--line); border-radius:99px; overflow:hidden; }
+.meter-track i { position:absolute; left:0; top:0; bottom:0; width:0; }
+#api-meter-fill { background:#3fb950; }
+.meter.warn #api-meter-fill { background:#f59e0b; }
+.meter.bad #api-meter-fill { background:#ef4444; }
+.meter-track .meter-mark { left:60%; width:2px; background:#e6edf3; }
+.meter-track .meter-mark.script { background:#a78bfa; }
+.meter-label { background:transparent; border:0; color:var(--muted); padding:0; font-size:12px; }
+.meter-pop { position:absolute; right:16px; top:52px; width:min(360px, calc(100% - 32px)); background:var(--card); border:1px solid var(--line); border-radius:8px; padding:10px; z-index:5; color:var(--muted); font-size:12px; }
+.top { position:sticky; }
 main { padding:16px; max-width:1100px; margin:0 auto; }
 .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:10px; }
 .card, .notice, table { background:var(--card); border:1px solid var(--line); border-radius:8px; }

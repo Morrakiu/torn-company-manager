@@ -44,7 +44,7 @@ window.fetch = async (url) => {
     }
     return body({});
 };
-['journal.js', 'repair.js', 'life.js', 'torn.js', 'sync.js', 'coverage.js', 'cache.js', 'autosync.js', 'speed.js', 'app.js'].forEach(name => {
+['journal.js', 'repair.js', 'life.js', 'torn.js', 'sync.js', 'coverage.js', 'cache.js', 'autosync.js', 'speed.js', 'usage.js', 'contracts.js', 'app.js'].forEach(name => {
     const file = name === 'app.js' ? path.join(root, name) : path.join(root, 'lib', name);
     window.eval(fs.readFileSync(file, 'utf8'));
 });

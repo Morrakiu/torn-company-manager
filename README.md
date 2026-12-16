@@ -2,7 +2,7 @@
 
 Tampermonkey and Torn PDA userscript for company directors on [Torn](https://www.torn.com).
 
-**Version:** 11.2.9-beta  
+**Version:** 11.2.10-beta  
 **Author:** Morrakiu  
 **Install / updates:** [Torn_Company_Manager.user.js](./Torn_Company_Manager.user.js) on branch `Morrakiu-TCM-Beta`
 
@@ -120,6 +120,7 @@ node tools/tcm-speed-test.js
 node tools/tcm-dashboard-link-test.js
 node tools/tcm-const-assign-test.js
 node tools/tcm-contracts-test.js
+node tools/tcm-usage-test.js
 node tools/tcm-dashboard-browser-test.js
 node tools/build-min-userscript.js
 ```

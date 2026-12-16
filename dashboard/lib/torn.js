@@ -49,7 +49,7 @@
         const budget = opts.budget || createBudget({ limit: opts.budgetPerMin || 60, windowMs: opts.budgetWindowMs || 60000 });
         let last = 0;
         let chain = Promise.resolve();
-        async function once(url, attempt) {
+        async function once(url, attempt, source) {
             const safe = assertApi(url);
             const budgetWait = budget.waitMs();
             if (budgetWait) await new Promise(r => setTimeout(r, budgetWait));
@@ -58,7 +58,10 @@
             if (wait) await new Promise(r => setTimeout(r, wait));
             last = Date.now();
             let res;
-            try { res = await fetchImpl(safe, { method: 'GET' }); }
+            try {
+                if (opts.onCall) opts.onCall(source || 'other');
+                res = await fetchImpl(safe, { method: 'GET' });
+            }
             catch (e) { throw { code: -2, message: 'Network error' }; }
             if (!res || res.status === 0) throw { code: -2, status: 0, message: 'Empty response' };
             let data = null;
@@ -70,15 +73,15 @@
                     if (opts.onLimited) opts.onLimited(attempt);
                     if (attempt < 4) {
                         await new Promise(r => setTimeout(r, Math.max(5000, gap * attempt)));
-                        return once(url, attempt + 1);
+                        return once(url, attempt + 1, source);
                     }
                 }
                 throw { code: code, msg: data.error.error || '' };
             }
             return data;
         }
-        function call(url) {
-            const run = chain.then(() => once(url, 1));
+        function call(url, source) {
+            const run = chain.then(() => once(url, 1, source));
             chain = run.catch(() => {});
             return run;
         }

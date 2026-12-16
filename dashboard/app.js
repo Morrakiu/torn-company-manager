@@ -1,11 +1,13 @@
 (function () {
-    const TCM_DASH_VERSION = '11.2.9';
+    const TCM_DASH_VERSION = '11.2.10';
     const J = window.TCMJournal;
     const Life = window.TCMLife;
     const Speed = window.TCMSpeed;
+    const Usage = window.TCMUsage;
     const Torn = window.TCMTorn.create({
         minGapMs: 1000,
         budgetPerMin: 60,
+        onCall: function (source) { noteUsage(source); },
         onLimited: function () {
             const r = Speed.rates(rateSetting());
             state.speed = Speed.noteRateLimit(speedBook(), Date.now(), r.catchUpGapMs);
@@ -131,12 +133,56 @@
         else if (s.kind === 'backoff') el.textContent = 'Waiting';
         else el.textContent = 'Synced ' + new Date(s.at || Date.now()).toLocaleTimeString();
     }
+    function loadUsage() {
+        try { return Usage.trim(JSON.parse(localStorage.getItem('tcmDash.apiUsage') || 'null') || Usage.fresh()); }
+        catch (e) { return Usage.fresh(); }
+    }
+    function persistUsage(bag) {
+        const next = Usage.trim(bag);
+        state.usage = next;
+        try { localStorage.setItem('tcmDash.apiUsage', JSON.stringify(next)); } catch (e) {}
+        if (usageChannel) { try { usageChannel.postMessage({ type: 'usage', bag: next }); } catch (e) {} }
+        paintMeter();
+    }
+    function noteUsage(source) { persistUsage(Usage.note(loadUsage(), source, Date.now())); }
+    function meterCopy(view, rates) {
+        const b = view.by;
+        return 'Last 60 seconds: ' + view.minute + ' of Torn\'s 100 calls/minute. ' +
+            'Dashboard budget now ' + Torn.budget.limit() + '/min. Script setting ' + rates.maxPerMin + '/min. Verification ' + rates.verifyPerMin + '/min. ' +
+            'Catch-up ' + b.catchup + ', verify ' + b.verify + ', names ' + b.names + ', other ' + b.other + ', script ' + b.script + '. ' +
+            'Today ' + view.today + ' (' + view.dashToday + ' here, ' + view.scriptToday + ' from the script). ' +
+            (view.scriptAt ? ('Script figure published ' + view.scriptAt + '. ') : 'Script calls appear after the script\'s next gist sync. ') +
+            'Other tools, and devices that have not synced, are not included. Torn does not report a per-key total.';
+    }
+    function paintMeter() {
+        const box = document.getElementById('api-meter');
+        const fill = document.getElementById('api-meter-fill');
+        const label = document.getElementById('api-meter-btn');
+        if (!box || !fill || !label) return;
+        const bag = state.usage || loadUsage();
+        const view = Usage.summarize(bag, Date.now());
+        const rates = Speed.rates(rateSetting());
+        fill.style.width = Math.min(100, view.minute) + '%';
+        box.classList.remove('warn', 'bad');
+        if (view.color !== 'ok') box.classList.add(view.color);
+        label.textContent = view.minute + '/100';
+        const budget = document.getElementById('api-meter-budget');
+        const scriptMark = document.getElementById('api-meter-script');
+        if (budget) budget.style.left = Math.min(100, Torn.budget.limit()) + '%';
+        if (scriptMark) scriptMark.style.left = Math.min(100, rates.maxPerMin) + '%';
+        const text = meterCopy(view, rates);
+        box.title = text;
+        label.title = text;
+        const pop = document.getElementById('api-meter-pop');
+        if (pop && !pop.hidden) pop.textContent = text;
+    }
     function nav() {
         const cur = location.hash.replace('#', '') || 'overview';
         document.getElementById('nav').innerHTML = VIEWS.map(v =>
             '<a href="#' + v + '"' + (v === cur ? ' class="on"' : '') + '>' + v + '</a>'
         ).join('');
         paintPill();
+        paintMeter();
     }
 
     function overview() {
@@ -518,7 +564,7 @@
         let last = null;
         for (let i = 0; i < attempts.length; i++) {
             try {
-                const data = await Torn.call('https://api.torn.com/company/?selections=' + attempts[i] + '&key=' + encodeURIComponent(key));
+                const data = await Torn.call('https://api.torn.com/company/?selections=' + attempts[i] + '&key=' + encodeURIComponent(key), 'other');
                 state.company = data;
                 vaultSet('company', JSON.stringify(data));
                 const snap = { id: new Date().toISOString(), at: Date.now(), company: data };
@@ -572,7 +618,7 @@
         let guard = 0;
         const limit = pageLimit || 500;
         while (guard++ < 500 && pages < limit) {
-            const data = await Torn.call(Life.query(key, job.from, toTs, nano));
+            const data = await Torn.call(Life.query(key, job.from, toTs, nano), job.phase === 'verify' ? 'verify' : 'catchup');
             const entries = Life.listEntries(data);
             Life.ingest(state.life, entries, owner);
             entries.forEach(e => { const n = Life.normalize(e, owner); if (n) collected.push(n); });
@@ -615,7 +661,7 @@
         let pages = 0;
         let guard = 0;
         while (guard++ < 500) {
-            const data = await Torn.call(Life.query(key, job.from, toTs, nano));
+            const data = await Torn.call(Life.query(key, job.from, toTs, nano), job.phase === 'verify' ? 'verify' : 'catchup');
             const entries = Life.listEntries(data);
             Life.ingest(state.life, entries, owner);
             pages++;
@@ -648,7 +694,7 @@
     }
     function ownerFromVault() { return { id: vaultGet('ownerId'), name: vaultGet('ownerName') }; }
     async function keyOwner(key) {
-        const data = await Torn.call('https://api.torn.com/user/?selections=basic&key=' + encodeURIComponent(key));
+        const data = await Torn.call('https://api.torn.com/user/?selections=basic&key=' + encodeURIComponent(key), 'other');
         const id = String(data.player_id || (data.profile && data.profile.id) || '');
         const name = Life.nameFromProfile(data);
         if (id) vaultSet('ownerId', id);
@@ -666,7 +712,7 @@
         if (!opts.quiet) { state.status = 'Looking up ' + Math.min(need.length, cap) + ' names'; render(); }
         for (let i = 0; i < need.length && i < cap; i++) {
             try {
-                const data = await Torn.call('https://api.torn.com/user/' + encodeURIComponent(need[i]) + '?selections=profile&key=' + encodeURIComponent(key));
+                const data = await Torn.call('https://api.torn.com/user/' + encodeURIComponent(need[i]) + '?selections=profile&key=' + encodeURIComponent(key), 'names');
                 const found = Life.nameFromProfile(data);
                 if (found) Life.rememberName(state.names, need[i], found, '');
             } catch (e) {
@@ -732,6 +778,7 @@
         const localLife = Life.mergeFiles(lifeFileMap());
         Life.ingest(state.life, Object.keys(localLife).map(id => localLife[id]), ownerFromVault());
         state.gistFiles = { files: remote.files, fileMeta: remote.fileMeta || {}, revision: remote.revision || '', updated: remote.updated || '' };
+        persistUsage(Usage.mergeScript(loadUsage(), remote.files, Date.now()));
         saveJournal();
         saveLife();
         await Sync.pushJournal(token, gistId, state.journal);
@@ -887,6 +934,24 @@
         render();
     }
 
+    const usageChannel = (typeof BroadcastChannel === 'function') ? new BroadcastChannel('tcm-api-usage') : null;
+    if (usageChannel) {
+        usageChannel.onmessage = function (ev) {
+            const data = ev && ev.data;
+            if (!data || data.type !== 'usage' || !data.bag) return;
+            state.usage = Usage.trim(data.bag);
+            paintMeter();
+        };
+    }
+    const meterBtn = document.getElementById('api-meter-btn');
+    if (meterBtn) meterBtn.onclick = function () {
+        const pop = document.getElementById('api-meter-pop');
+        if (!pop) return;
+        pop.hidden = !pop.hidden;
+        meterBtn.setAttribute('aria-expanded', pop.hidden ? 'false' : 'true');
+        paintMeter();
+    };
+    setInterval(paintMeter, 1000);
     const channel = (typeof BroadcastChannel === 'function') ? new BroadcastChannel('tcm-dash') : null;
     const Auto = window.TCMAutoSync.create({
         intervalMs: function () { return (Number(vaultGet('autoInterval')) || 3) * 60000; },

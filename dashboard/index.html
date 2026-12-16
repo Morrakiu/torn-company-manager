@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#0d1117">
-<meta name="tcm-dashboard-version" content="11.2.9">
+<meta name="tcm-dashboard-version" content="11.2.10">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="stylesheet" href="app.css">
 </head>
@@ -12,6 +12,15 @@
 <header class="top">
   <a class="brand" href="#overview">TCM</a>
   <nav id="nav"></nav>
+  <div id="api-meter" class="meter" title="Torn API calls in the last 60 seconds. Torn's account limit is 100/minute, shared by every tool.">
+    <div class="meter-track" id="api-meter-track">
+      <i id="api-meter-fill"></i>
+      <i id="api-meter-budget" class="meter-mark"></i>
+      <i id="api-meter-script" class="meter-mark script"></i>
+    </div>
+    <button type="button" id="api-meter-btn" class="meter-label" aria-expanded="false" aria-label="API usage">0/100</button>
+  </div>
+  <div id="api-meter-pop" class="meter-pop" hidden></div>
   <span id="sync-pill" class="pill">Not synced</span>
 </header>
 <main id="main"></main>
@@ -25,6 +34,7 @@
 <script src="lib/cache.js"></script>
 <script src="lib/autosync.js"></script>
 <script src="lib/speed.js"></script>
+<script src="lib/usage.js"></script>
 <script src="lib/contracts.js"></script>
 <script src="app.js"></script>
 </body>

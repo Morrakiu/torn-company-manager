@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TCM
 // @namespace    TCM
-// @version      11.2.9-beta
+// @version      11.2.10-beta
 // @charset      utf-8
 // @description  Decision-support dashboard for Torn City company directors. Financial tracking, employee effectiveness, training rotation, promotion projections, and recommendations. Company contract steps take one click per move, train, or restore.
 // @author       Morrakiu
@@ -506,7 +506,7 @@
 
 
     const TCM = {
-        VERSION: '11.2.9-beta',
+        VERSION: '11.2.10-beta',
         NS: 'TCM_v2_',
         API_BASE: 'https://api.torn.com',
         API_RATE_LIMIT_MS: 1000,
@@ -4489,6 +4489,7 @@ function runCapture() {
                 if (this._holdPushes) return { held: true };
                 const upload = {};
                 upload[jName] = GistJournal.canonical(this._journal);
+                upload['tcm-usage-' + id + '.json'] = JSON.stringify(_tcmUsageFile(id));
                 if (this._base && !known[bName]) upload[bName] = GistJournal.canon(this._base);
                 const observed = {};
                 for (const name of Object.keys(known)) {
@@ -5381,6 +5382,7 @@ const _syncBody = JSON.stringify({ sheets, deleteSheets });
         _lastCall: 0, _queue: [], _busy: false, _ts: Date.now(),
 
 _request(url, resolve, reject, attempt = 1) {
+            _tcmNoteTornCall();
             const _bustedUrl = url + (url.includes('?') ? '&' : '?') + '_ts=' + Date.now();
             _tcmGmXhr({
                 method: 'GET', url: _bustedUrl, timeout: 15000,
@@ -23475,6 +23477,21 @@ const trainNextBtn = tcmById('tcm-train-next-btn');
         return { url: safe, via: 'anchor' };
     }
 
+    function _tcmNoteTornCall() {
+        const now = Date.now();
+        const day = new Date(now).toISOString().slice(0, 10);
+        const bag = Storage.get('api_usage_v1', { day: '', today: 0, stamps: [] });
+        if (bag.day !== day) { bag.day = day; bag.today = 0; bag.stamps = []; }
+        bag.today = (Number(bag.today) || 0) + 1;
+        bag.stamps = (bag.stamps || []).filter(t => now - Number(t) < 180000);
+        bag.stamps.push(now);
+        Storage.set('api_usage_v1', bag);
+    }
+    function _tcmUsageFile(deviceId) {
+        const bag = Storage.get('api_usage_v1', { day: '', today: 0, stamps: [] });
+        return { schema: 2, kind: 'usage', deviceId: deviceId, at: new Date().toISOString(), day: bag.day || '', today: Number(bag.today) || 0, stamps: bag.stamps || [] };
+    }
+
     if (typeof window !== 'undefined' && window.__TCM_TEST_HOOKS) {
         window.__TCM_TEST_HOOKS.decodeApiMaterial = _tcmDecodeApiMaterial;
         window.__TCM_TEST_HOOKS.classifyApiFailure = _tcmClassifyApiFailure;
@@ -23491,6 +23508,8 @@ const trainNextBtn = tcmById('tcm-train-next-btn');
         window.__TCM_TEST_HOOKS.dashboardUrl = _tcmDashboardUrl;
         window.__TCM_TEST_HOOKS.openDashboard = _tcmOpenDashboard;
         window.__TCM_TEST_HOOKS.defaultDashboardUrl = TCM.DASHBOARD_URL;
+        window.__TCM_TEST_HOOKS.noteTornCall = _tcmNoteTornCall;
+        window.__TCM_TEST_HOOKS.usageFile = _tcmUsageFile;
     }
     tcmBoot();
 
