@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#0d1117">
-<meta name="tcm-dashboard-version" content="11.2.10">
+<meta name="tcm-dashboard-version" content="11.2.11">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="stylesheet" href="app.css">
 </head>
@@ -21,9 +21,11 @@
     <button type="button" id="api-meter-btn" class="meter-label" aria-expanded="false" aria-label="API usage">0/100</button>
   </div>
   <div id="api-meter-pop" class="meter-pop" hidden></div>
+  <span id="dash-version" class="pill">v11.2.11</span>
   <span id="sync-pill" class="pill">Not synced</span>
 </header>
 <main id="main"></main>
+<p id="update-banner" class="notice" hidden>Update available. <button type="button" id="update-reload">Reload</button></p>
 <p class="foot">Automatic sync calls api.torn.com and GitHub only. Position changes and training stay on the Torn company page, one click at a time, in the userscript.</p>
 <script src="lib/journal.js"></script>
 <script src="lib/repair.js"></script>

@@ -1,5 +1,5 @@
 (function () {
-    const TCM_DASH_VERSION = '11.2.10';
+    const TCM_DASH_VERSION = '11.2.11';
     const J = window.TCMJournal;
     const Life = window.TCMLife;
     const Speed = window.TCMSpeed;
@@ -78,7 +78,13 @@
         };
     }
     function persistCache() {
-        Cache.save(bundle()).then(bytes => { state.cacheInfo = Cache.statusFrom(Object.assign(bundle(), { bytes: bytes })); }).catch(() => {});
+        state.writes = (state.writes || 0) + 1;
+        return Cache.save(bundle()).then(bytes => {
+            state.cacheInfo = Cache.statusFrom(Object.assign(bundle(), { bytes: bytes }));
+        }).catch(() => {}).finally(() => {
+            state.writes = Math.max(0, (state.writes || 1) - 1);
+            if (!state.writes && state.updateReady) offerUpdate();
+        });
     }
     function applyBundle(b) {
         if (!b) return;
@@ -183,6 +189,8 @@
         ).join('');
         paintPill();
         paintMeter();
+        const ver = document.getElementById('dash-version');
+        if (ver) ver.textContent = 'v' + TCM_DASH_VERSION;
     }
 
     function overview() {
@@ -786,7 +794,9 @@
         state.status = 'Synced';
         state.error = '';
         if (!opts.quiet) render();
-        else paintPill();
+        else         paintPill();
+        const ver = document.getElementById('dash-version');
+        if (ver) ver.textContent = 'v' + TCM_DASH_VERSION;
     }
     async function autoCycle() {
         await Cache.save(bundle());
@@ -974,9 +984,41 @@
     });
 
     window.TCM_DASH_VERSION = TCM_DASH_VERSION;
+    function busyNow() {
+        return (state.writes || 0) > 0 || (state.syncState && state.syncState.kind === 'syncing');
+    }
+    function showUpdateBanner() {
+        const banner = document.getElementById('update-banner');
+        if (!banner) return;
+        banner.hidden = false;
+        banner.innerHTML = 'Update available (' + esc(state.remoteVersion || '') + '). <button type="button" id="update-reload">Reload</button>';
+        const btn = document.getElementById('update-reload');
+        if (btn) btn.onclick = function () { location.reload(); };
+    }
+    function offerUpdate() {
+        const Update = window.TCMUpdate;
+        if (!Update || !state.remoteVersion) return;
+        let reloaded = '';
+        try { reloaded = sessionStorage.getItem('tcmDash.reloadFor') || ''; } catch (e) { reloaded = ''; }
+        const action = Update.decide(TCM_DASH_VERSION, state.remoteVersion, { busy: busyNow(), reloaded: reloaded === state.remoteVersion });
+        if (action === 'reload') {
+            try { sessionStorage.setItem('tcmDash.reloadFor', state.remoteVersion); } catch (e) {}
+            location.reload();
+            return;
+        }
+        if (action === 'banner') showUpdateBanner();
+    }
+    function checkVersion() {
+        fetch('version.json?ts=' + Date.now(), { cache: 'no-store' }).then(function (res) { return res.json(); }).then(function (data) {
+            if (!data || !data.version || data.version === TCM_DASH_VERSION) return;
+            state.remoteVersion = data.version;
+            state.updateReady = true;
+            offerUpdate();
+        }).catch(function () {});
+    }
     loadLocal();
     window.addEventListener('hashchange', render);
-    window.addEventListener('focus', function () { Auto.kick('focus'); });
+    window.addEventListener('focus', function () { checkVersion(); Auto.kick('focus'); });
     window.addEventListener('online', function () { Auto.kick('online'); });
     document.addEventListener('visibilitychange', function () {
         if (document.visibilityState === 'hidden') Auto.stop();
@@ -996,6 +1038,23 @@
         Auto.start();
     }).catch(() => { Auto.start(); });
     if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.register('sw.js').catch(() => {});
+        try {
+            let hadController = !!(navigator.serviceWorker.controller);
+            navigator.serviceWorker.addEventListener('controllerchange', function () {
+                if (!hadController) { hadController = true; return; }
+                state.updateReady = true;
+                state.remoteVersion = state.remoteVersion || 'newer';
+                offerUpdate();
+            });
+            navigator.serviceWorker.addEventListener('message', function (ev) {
+                if (!ev.data || ev.data.type !== 'update') return;
+                if (ev.data.version) state.remoteVersion = ev.data.version;
+                state.updateReady = true;
+                offerUpdate();
+            });
+            const ready = navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' });
+            if (ready && ready.then) ready.then(function (reg) { if (reg && reg.update) reg.update(); }).catch(function () {});
+        } catch (e) {}
+        checkVersion();
     }
 })();
