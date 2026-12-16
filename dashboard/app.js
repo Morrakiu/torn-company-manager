@@ -1,5 +1,5 @@
 (function () {
-    const TCM_DASH_VERSION = '11.2.8';
+    const TCM_DASH_VERSION = '11.2.9';
     const J = window.TCMJournal;
     const Life = window.TCMLife;
     const Speed = window.TCMSpeed;
@@ -28,6 +28,7 @@
         flat: {},
         journal: null,
         conflicts: [],
+        contractId: '',
         status: '',
         error: '',
         cacheInfo: null
@@ -169,17 +170,123 @@
             (rows ? '<table><thead><tr><th>Stock</th><th>In stock</th><th>Price</th></tr></thead><tbody>' + rows + '</tbody></table>' : '<p class="notice">Stock appears when the key can read company stock.</p>');
     }
     function contractsView() {
-        const sales = contractsFromFlat();
-        const party = (c) => {
-            const bad = (v) => v == null || String(v).trim() === '' || String(v) === 'undefined' || String(v) === 'null';
-            if (!bad(c.buyerName)) return c.buyerName;
-            if (!bad(c.buyerEmpId)) return String(c.buyerEmpId);
-            return c.id ? ('Contract ' + c.id) : 'Unknown employee';
-        };
-        const rows = sales.map(c => '<tr><td>' + esc(party(c)) + '</td><td>' + esc(c.preferredStat || '—') + '</td><td>' +
-            esc(c.dailyReservation || 0) + '</td><td><button data-sale="' + esc(c.id) + '" data-stat="man">MAN</button> <button data-sale="' + esc(c.id) + '" data-stat="int">INT</button> <button data-sale="' + esc(c.id) + '" data-stat="end">END</button> <button data-sale="' + esc(c.id) + '" data-stat="">Clear</button></td></tr>').join('');
-        return '<p class="notice">Preferred stat is written into the same gist journal the script reads. It does not move anyone.</p><table><thead><tr><th>Employee</th><th>Stat</th><th>Daily</th><th></th></tr></thead><tbody>' +
-            (rows || '<tr><td colspan="4">No contracts in the synced journal yet.</td></tr>') + '</tbody></table>';
+        const C = window.TCMContracts;
+        const today = C.todayIso();
+        const all = C.parse(state.flat, J);
+        const q = ((document.getElementById('c-q') && document.getElementById('c-q').value) || '').toLowerCase();
+        const filt = (document.getElementById('c-status') && document.getElementById('c-status').value) || '';
+        const sort = (document.getElementById('c-sort') && document.getElementById('c-sort').value) || 'start';
+        const roster = {};
+        employees().forEach(e => { roster[String(e.id)] = e; if (e.name) Life.rememberName(state.names, String(e.id), e.name, ''); });
+        function shown(c) {
+            const done = C.trainsUsed(c, state.life);
+            const name = Life.displayName({ empId: String(c.buyerEmpId || ''), nameAt: c.buyerName || '' }, state.names) || C.party(c);
+            const pos = roster[String(c.buyerEmpId)] && roster[String(c.buyerEmpId)].position || '';
+            return { c: c, done: done, name: name, pos: pos, st: C.statusOf(c, done, today), left: C.daysRemaining(c, done, today) };
+        }
+        let rows = all.map(shown).filter(r => r.st !== 'deleted' || filt === 'deleted');
+        if (q) rows = rows.filter(r => (r.name + ' ' + r.pos + ' ' + (r.c.notes || '')).toLowerCase().indexOf(q) >= 0);
+        if (filt === 'completed') rows = rows.filter(r => r.st === 'completed');
+        else if (filt) rows = rows.filter(r => r.st === filt);
+        rows.sort((a, b) => {
+            if (sort === 'name') return String(a.name).localeCompare(String(b.name));
+            if (sort === 'left') return (a.left == null ? 9999 : a.left) - (b.left == null ? 9999 : b.left);
+            if (sort === 'pay') return C.contractedValue(b.c) - C.contractedValue(a.c);
+            return String(b.c.startDate || '').localeCompare(String(a.c.startDate || ''));
+        });
+        const sum = C.summary(all, state.life, today);
+        const selected = state.contractId === 'new' ? C.blank('new') : all.find(c => c.id === state.contractId);
+        const detail = selected ? contractDetail(selected, shown(selected), roster) : '';
+        const body = rows.map(r => '<tr data-open="' + esc(r.c.id) + '"><td>' + esc(r.name) + '</td><td>' + esc(r.pos || '—') + '</td><td><span class="badge ' + esc(r.st) + '">' + esc(r.st) + '</span></td><td>' + esc(r.c.startDate || '—') + '</td><td>' + (r.left == null ? '—' : r.left) + '</td><td>' + r.done + (C.openEnded(r.c) ? '' : ('/' + (r.c.totalTrains || 0))) + '</td><td>' + esc(money(C.contractedValue(r.c))) + '</td></tr>').join('');
+        return '<div class="grid">' + card('Active', sum.active) + card('Expiring in 7 days', sum.expiring) + card('Contracted pay', money(sum.value)) + '</div>' +
+            '<p class="notice">These are training contracts from the userscript. Saving here writes the same gist fields the script reads. It does not train anyone or change a Torn position.</p>' +
+            '<div class="row"><input id="c-q" placeholder="Search name, position, notes" value="' + esc(q) + '">' +
+            '<select id="c-status"><option value="">All statuses</option><option value="active"' + (filt === 'active' ? ' selected' : '') + '>Active</option><option value="upcoming"' + (filt === 'upcoming' ? ' selected' : '') + '>Upcoming</option><option value="expiring"' + (filt === 'expiring' ? ' selected' : '') + '>Expiring soon</option><option value="completed"' + (filt === 'completed' ? ' selected' : '') + '>Completed</option><option value="deleted"' + (filt === 'deleted' ? ' selected' : '') + '>Deleted</option></select>' +
+            '<select id="c-sort"><option value="start"' + (sort === 'start' ? ' selected' : '') + '>Start date</option><option value="name"' + (sort === 'name' ? ' selected' : '') + '>Name</option><option value="left"' + (sort === 'left' ? ' selected' : '') + '>Days left</option><option value="pay"' + (sort === 'pay' ? ' selected' : '') + '>Pay</option></select>' +
+            '<button id="c-apply">Filter</button><button class="primary" id="c-new">New contract</button></div>' +
+            '<table><thead><tr><th>Player</th><th>Position</th><th>Status</th><th>Start</th><th>Days left</th><th>Trains</th><th>Contracted pay</th></tr></thead><tbody>' +
+            (body || '<tr><td colspan="7">No contracts in this filter.</td></tr>') + '</tbody></table>' + detail;
+    }
+    function money(n) {
+        const v = Math.round(Number(n) || 0);
+        return '$' + v.toLocaleString('en-US');
+    }
+    function contractDetail(c, view, roster) {
+        const C = window.TCMContracts;
+        const name = view.name;
+        const hist = (Array.isArray(c.changeLog) ? c.changeLog : []).slice().reverse().map(h => '<li>' + esc(h.at || '') + ' · ' + esc(h.action || '') + ' — ' + esc(h.summary || '') + '</li>').join('');
+        const pays = (c.payments || []).map(p => '<li>' + esc(p.date || '') + ' · ' + esc(money(p.amount)) + (p.note ? (' · ' + esc(p.note)) : '') + '</li>').join('');
+        const opts = employees().map(e => '<option value="' + esc(e.id) + '"' + (String(e.id) === String(c.buyerEmpId) ? ' selected' : '') + '>' + esc(e.name || e.id) + '</option>').join('');
+        return '<div class="card"><div class="k">' + esc(name) + (view.pos ? (' · ' + esc(view.pos)) : '') + '</div>' +
+            '<p class="notice">' + esc(C.openEnded(c) ? 'Open-ended' : ((c.totalTrains || 0) + ' trains')) + ' · ' + esc(money(c.pricePerTrain || 0)) + '/train · daily ' + esc(c.dailyReservation || 0) +
+            ' · start ' + esc(c.startDate || '—') + (c.endDate ? (' · end ' + esc(c.endDate)) : '') +
+            ' · ' + (view.left == null ? 'no fixed end' : (view.left + ' days left')) +
+            ' · trains used ' + view.done + ' · paid ' + esc(money(C.paid(c))) + '</p>' +
+            '<p class="notice">' + esc(c.notes || 'No notes.') + '</p>' +
+            '<div class="row"><label>Player <select id="c-buyer"><option value="">Select</option>' + opts + '</select></label>' +
+            '<label>Name <input id="c-name" value="' + esc(c.buyerName || '') + '"></label>' +
+            '<label>Price/train <input id="c-price" value="' + esc(c.pricePerTrain || 0) + '"></label>' +
+            '<label>Total trains <input id="c-total" value="' + esc(c.totalTrains || 0) + '"></label>' +
+            '<label>Daily <input id="c-daily" value="' + esc(c.dailyReservation || 0) + '"></label>' +
+            '<label>Start <input id="c-start" type="date" value="' + esc(c.startDate || '') + '"></label>' +
+            '<label>End <input id="c-end" type="date" value="' + esc(c.endDate || '') + '"></label>' +
+            '<label>Stat <select id="c-stat"><option value="">None</option><option value="man"' + (c.preferredStat === 'man' ? ' selected' : '') + '>MAN</option><option value="int"' + (c.preferredStat === 'int' ? ' selected' : '') + '>INT</option><option value="end"' + (c.preferredStat === 'end' ? ' selected' : '') + '>END</option></select></label>' +
+            '<label><input id="c-open" type="checkbox"' + (C.openEnded(c) ? ' checked' : '') + '> Open-ended</label></div>' +
+            '<div class="row"><textarea id="c-notes" rows="2" style="min-width:240px">' + esc(c.notes || '') + '</textarea></div>' +
+            '<div class="row"><button class="primary" id="c-save">Save</button><button id="c-renew">Renew / extend</button><button id="c-end">End</button><button id="c-delete">Delete</button>' +
+            '<button id="c-life" data-emp="' + esc(c.buyerEmpId || '') + '">Training history</button><button id="c-close">Close</button></div>' +
+            '<p class="notice">Payments</p><ul class="notice">' + (pays || '<li>None yet.</li>') + '</ul>' +
+            '<p class="notice">Change history</p><ul class="notice">' + (hist || '<li>No dashboard edits yet. The script keeps the latest value of each field.</li>') + '</ul></div>';
+    }
+    function readContractForm(base) {
+        const C = window.TCMContracts;
+        const buyer = document.getElementById('c-buyer');
+        const emp = buyer ? buyer.value : (base.buyerEmpId || '');
+        const roster = employees().find(e => String(e.id) === String(emp));
+        const next = Object.assign({}, base);
+        next.buyerEmpId = emp;
+        next.buyerName = (document.getElementById('c-name') && document.getElementById('c-name').value.trim()) || (roster && roster.name) || base.buyerName || '';
+        next.pricePerTrain = Math.max(0, parseInt(document.getElementById('c-price') && document.getElementById('c-price').value, 10) || 0);
+        next.totalTrains = Math.max(0, parseInt(document.getElementById('c-total') && document.getElementById('c-total').value, 10) || 0);
+        next.dailyReservation = Math.max(0, parseInt(document.getElementById('c-daily') && document.getElementById('c-daily').value, 10) || 0);
+        next.startDate = (document.getElementById('c-start') && document.getElementById('c-start').value) || base.startDate || C.todayIso();
+        next.endDate = (document.getElementById('c-end') && document.getElementById('c-end').value) || '';
+        next.preferredStat = (document.getElementById('c-stat') && document.getElementById('c-stat').value) || '';
+        next.openEnded = !!(document.getElementById('c-open') && document.getElementById('c-open').checked);
+        if (next.openEnded) next.totalTrains = 0;
+        next.notes = (document.getElementById('c-notes') && document.getElementById('c-notes').value) || '';
+        if (!next.preferredStat) delete next.preferredStat;
+        if (!next.endDate) delete next.endDate;
+        return next;
+    }
+    function saveOpenContract(action, summary, renew, end, del) {
+        const C = window.TCMContracts;
+        const all = C.parse(state.flat, J);
+        const base = state.contractId === 'new' ? C.blank(String(Date.now())) : all.find(c => c.id === state.contractId);
+        if (!base) return;
+        let next = readContractForm(base);
+        if (!next.buyerEmpId && !next.buyerName) { state.error = 'Choose a player or enter a name.'; render(); return; }
+        if (renew) {
+            next.active = true;
+            next.deleted = false;
+            if (!C.openEnded(next)) next.totalTrains = (Number(next.totalTrains) || 0) + Math.max(1, Number(next.dailyReservation) || 1) * 7;
+        }
+        if (end) next.active = false;
+        if (del) { next.active = false; next.deleted = true; }
+        writeContract(next, action, summary);
+    }
+    function writeContract(rec, action, summary) {
+        const C = window.TCMContracts;
+        const stamped = C.withLog(rec, action, summary);
+        const result = C.commit(state.flat, stamped, J);
+        state.journal = J.append(state.journal, result.ops);
+        state.flat = result.flat;
+        state.contractId = stamped.id;
+        saveJournal();
+        if (typeof Auto !== 'undefined' && Auto.schedulePush) Auto.schedulePush();
+        state.status = 'Contract saved locally. Sync will publish it.';
+        state.error = '';
+        render();
     }
     function contractsFromFlat() {
         const map = {};
@@ -199,7 +306,7 @@
             (rows || '<tr><td colspan="2">No trains stored yet.</td></tr>') + '</tbody></table>';
     }
     function lifetimeView() {
-        const emp = (document.getElementById('f-emp') && document.getElementById('f-emp').value) || '';
+        const emp = state.lifeFocus || (document.getElementById('f-emp') && document.getElementById('f-emp').value) || '';
         const stat = (document.getElementById('f-stat') && document.getElementById('f-stat').value) || '';
         const from = (document.getElementById('f-from') && document.getElementById('f-from').value) || '';
         const to = (document.getElementById('f-to') && document.getElementById('f-to').value) || '';
@@ -343,6 +450,28 @@
         if (clr) clr.onclick = () => clearCache().catch(showFail);
         const filter = document.getElementById('apply-filter');
         if (filter) filter.onclick = render;
+        const cApply = document.getElementById('c-apply');
+        if (cApply) cApply.onclick = render;
+        const cNew = document.getElementById('c-new');
+        if (cNew) cNew.onclick = () => { state.contractId = 'new'; render(); };
+        document.querySelectorAll('[data-open]').forEach(row => {
+            row.onclick = () => { state.contractId = row.getAttribute('data-open'); render(); };
+        });
+        const cClose = document.getElementById('c-close');
+        if (cClose) cClose.onclick = () => { state.contractId = ''; render(); };
+        const cSave = document.getElementById('c-save');
+        if (cSave) cSave.onclick = () => saveOpenContract('Edited', 'Updated terms');
+        const cRenew = document.getElementById('c-renew');
+        if (cRenew) cRenew.onclick = () => saveOpenContract('Renewed', 'Extended the contract', true);
+        const cEnd = document.getElementById('c-end');
+        if (cEnd) cEnd.onclick = () => saveOpenContract('Ended', 'Marked inactive', false, true);
+        const cDel = document.getElementById('c-delete');
+        if (cDel) cDel.onclick = () => {
+            if (!window.confirm('Delete this contract? It stays in the gist as deleted so other devices drop it. Nothing is sent to Torn.')) return;
+            saveOpenContract('Deleted', 'Marked deleted', false, true, true);
+        };
+        const cLife = document.getElementById('c-life');
+        if (cLife) cLife.onclick = () => { state.lifeFocus = cLife.getAttribute('data-emp') || ''; location.hash = '#lifetime'; };
         const sync = document.getElementById('sync-now');
         if (sync) sync.onclick = () => Auto.once('manual', true).catch(showFail);
         const reverify = document.getElementById('reverify');
