@@ -1,7 +1,7 @@
 /* App shell. Torn and GitHub are not intercepted.
    index.html, app.js, and lib/*.js are network-first so a new deploy replaces a cached shell. */
 importScripts('lib/update.js');
-const CACHE = 'tcm-shell-11.2.11';
+const CACHE = 'tcm-shell-11.2.12';
 const SHELL = [
     './',
     './index.html',
@@ -32,14 +32,18 @@ self.addEventListener('activate', function (event) {
     }).then(function () { return self.clients.claim(); }).then(function () {
         return self.clients.matchAll({ type: 'window' });
     }).then(function (clients) {
-        clients.forEach(function (client) { client.postMessage({ type: 'update', version: '11.2.11' }); });
+        clients.forEach(function (client) { client.postMessage({ type: 'update', version: '11.2.12' }); });
     }));
 });
+function store(request, res) {
+    if (!res || !res.ok) return;
+    const copy = res.clone();
+    caches.open(CACHE).then(function (cache) { cache.put(request, copy); });
+}
 function networkFirst(request) {
     return fetch(request).then(function (res) {
-        const copy = res.clone();
-        caches.open(CACHE).then(function (cache) { cache.put(request, copy); });
-        return res;
+        if (res && res.ok) { store(request, res); return res; }
+        return caches.match(request).then(function (hit) { return hit || res; });
     }).catch(function () {
         return caches.match(request).then(function (hit) { return hit || caches.match('./index.html'); });
     });
@@ -54,8 +58,7 @@ self.addEventListener('fetch', function (event) {
     }
     event.respondWith(caches.match(event.request).then(function (hit) {
         const fresh = fetch(event.request).then(function (res) {
-            const copy = res.clone();
-            caches.open(CACHE).then(function (cache) { cache.put(event.request, copy); });
+            store(event.request, res);
             return res;
         }).catch(function () { return hit; });
         return hit || fresh;

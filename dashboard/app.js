@@ -1,5 +1,5 @@
 (function () {
-    const TCM_DASH_VERSION = '11.2.11';
+    const TCM_DASH_VERSION = '11.2.12';
     const J = window.TCMJournal;
     const Life = window.TCMLife;
     const Speed = window.TCMSpeed;
@@ -987,26 +987,33 @@
     function busyNow() {
         return (state.writes || 0) > 0 || (state.syncState && state.syncState.kind === 'syncing');
     }
-    function showUpdateBanner() {
+    function showUpdateBanner(waiting) {
         const banner = document.getElementById('update-banner');
         if (!banner) return;
         banner.hidden = false;
-        banner.innerHTML = 'Update available (' + esc(state.remoteVersion || '') + '). <button type="button" id="update-reload">Reload</button>';
+        const why = waiting ? ' A save is in progress, so this tab will reload when that write finishes.' : '';
+        banner.innerHTML = 'Update available (' + esc(state.remoteVersion || '') + ').' + why + ' <button type="button" id="update-reload">Reload</button>';
         const btn = document.getElementById('update-reload');
-        if (btn) btn.onclick = function () { location.reload(); };
+        if (btn) btn.onclick = function () {
+            if (busyNow()) { showUpdateBanner(true); return; }
+            location.reload();
+        };
     }
     function offerUpdate() {
-        const Update = window.TCMUpdate;
-        if (!Update || !state.remoteVersion) return;
+        if (!state.remoteVersion) return;
         let reloaded = '';
         try { reloaded = sessionStorage.getItem('tcmDash.reloadFor') || ''; } catch (e) { reloaded = ''; }
-        const action = Update.decide(TCM_DASH_VERSION, state.remoteVersion, { busy: busyNow(), reloaded: reloaded === state.remoteVersion });
+        const opts = { busy: busyNow(), reloaded: reloaded === state.remoteVersion };
+        const Update = window.TCMUpdate;
+        const action = Update
+            ? Update.decide(TCM_DASH_VERSION, state.remoteVersion, opts)
+            : (state.remoteVersion === TCM_DASH_VERSION ? 'none' : (opts.busy || opts.reloaded ? 'banner' : 'reload'));
         if (action === 'reload') {
             try { sessionStorage.setItem('tcmDash.reloadFor', state.remoteVersion); } catch (e) {}
             location.reload();
             return;
         }
-        if (action === 'banner') showUpdateBanner();
+        if (action === 'banner') showUpdateBanner(!!opts.busy);
     }
     function checkVersion() {
         fetch('version.json?ts=' + Date.now(), { cache: 'no-store' }).then(function (res) { return res.json(); }).then(function (data) {
