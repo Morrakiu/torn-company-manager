@@ -1,7 +1,7 @@
 /* App shell. Torn and GitHub are not intercepted.
    index.html, app.js, and lib/*.js are network-first so a new deploy replaces a cached shell. */
 importScripts('lib/update.js');
-const CACHE = 'tcm-shell-11.2.12';
+const CACHE = 'tcm-shell-11.2.13';
 const SHELL = [
     './',
     './index.html',
@@ -32,7 +32,7 @@ self.addEventListener('activate', function (event) {
     }).then(function () { return self.clients.claim(); }).then(function () {
         return self.clients.matchAll({ type: 'window' });
     }).then(function (clients) {
-        clients.forEach(function (client) { client.postMessage({ type: 'update', version: '11.2.12' }); });
+        clients.forEach(function (client) { client.postMessage({ type: 'update', version: '11.2.13' }); });
     }));
 });
 function store(request, res) {

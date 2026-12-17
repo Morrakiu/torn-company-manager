@@ -280,6 +280,7 @@ St.set('lifetime_v1', { entries: {} });
 St.set('trained_log', {});
 for (let i = 0; i < 366; i++) St.logTrained('100', 'JT100', 1700000000 + i, { _logId: 'L' + i, man: 1, int: 0, end: 0 });
 assert.strictEqual((St.getTrainedLog()['100'] || []).length, 365);
+assert.strictEqual(St.countContractTrainsDone({ buyerEmpId: '100', startDate: '2023-11-14' }, St.getTrainedLog()), 366);
 assert.strictEqual(St.getEmpAllTimeCount('100'), 366);
 assert.ok(St.get('lifetime_v1', { entries: {} }).entries.L0);
 assert.ok(!(GS._journal.ops || []).some(op => op.op === 'del'), 'the 365 cap must not delete gist history');

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TCM
 // @namespace    TCM
-// @version      11.2.12-beta
+// @version      11.2.13-beta
 // @charset      utf-8
 // @description  Decision-support dashboard for Torn City company directors. Financial tracking, employee effectiveness, training rotation, promotion projections, and recommendations. Company contract steps take one click per move, train, or restore.
 // @author       Morrakiu
@@ -506,7 +506,7 @@
 
 
     const TCM = {
-        VERSION: '11.2.12-beta',
+        VERSION: '11.2.13-beta',
         NS: 'TCM_v2_',
         API_BASE: 'https://api.torn.com',
         API_RATE_LIMIT_MS: 1000,
@@ -1341,6 +1341,7 @@ const processedIds = this.getProcessedLogIds();
                 ? new Date(ts * 1000).toISOString().slice(0, 10)
                 : new Date().toISOString().slice(0, 10);
             if (!log[empId]) log[empId] = [];
+            let added = false;
             if (ts) {
                     const tsMs = ts * 1000;
                     const logId = statsGained?._logId || null;
@@ -1356,6 +1357,7 @@ const processedIds = this.getProcessedLogIds();
                         const entry = { date, ts: tsMs, name: empName };
                         if (statsGained) { entry.stats = statsGained; if (logId) entry._logId = logId; }
                         log[empId].push(entry);
+                        added = true;
                         this.noteLifetime({
                             id: logId || ('ts:' + tsMs + ':' + empId),
                             empId: String(empId),
@@ -1377,6 +1379,7 @@ const processedIds = this.getProcessedLogIds();
             } else {
 
                 log[empId].push({ date, name: empName || '' });
+                added = true;
             }
 
             if (log[empId].length > 365) {
@@ -1384,6 +1387,23 @@ const processedIds = this.getProcessedLogIds();
                 for (let i = 0; i < dropped.length; i++) this._keepTrimmedTrain(empId, dropped[i]);
             }
             this.set('trained_log', log);
+            if (added) this._refreshOpenTrainViews();
+        },
+        _refreshOpenTrainViews() {
+            setTimeout(() => {
+                try {
+                    if (typeof UI === 'undefined' || !UI || typeof UI._renderTab !== 'function') return;
+                    const tab = UI._currentTab;
+                    if (tab !== 'calc' && tab !== 'finance' && tab !== 'overview') return;
+                    const active = document.activeElement;
+                    const body = document.getElementById('tcm-body');
+                    if (body && active && body.contains(active)) {
+                        const tag = active.tagName;
+                        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+                    }
+                    UI._renderTab(tab);
+                } catch (e) {}
+            }, 0);
         },
         _keepTrimmedTrain(empId, entry) {
             if (!entry) return;
@@ -1880,19 +1900,48 @@ getTodayTrained() {
         },
         countContractTrainsDone(c, log) {
             if (!c || !c.buyerEmpId) return 0;
-            const start = c.startDate || '';
-            const raw = (log && log[c.buyerEmpId]) || [];
-            const seen = new Set();
-            let n = 0;
-            for (const e of raw) {
-                if (!e || !e.ts) continue;
-                if (start && e.date < start) continue;
-                const k = e._logId || e.ts;
-                if (seen.has(k)) continue;
-                seen.add(k);
-                n++;
+            const emp = String(c.buyerEmpId);
+            const start = String(c.startDate || '').slice(0, 10);
+            const rows = [];
+            const bag = (log && (log[emp] || log[c.buyerEmpId])) || [];
+            for (let i = 0; i < bag.length; i++) rows.push(bag[i]);
+            const life = (this.get('lifetime_v1', { entries: {} }).entries) || {};
+            Object.keys(life).forEach(id => {
+                const row = life[id];
+                if (!row || String(row.empId) !== emp || !row.ts) return;
+                const base = String(row.id || id).split('|')[0];
+                const n = Number(row.ts);
+                const ms = n > 100000000000 ? n : n * 1000;
+                rows.push({ ts: ms, date: new Date(ms).toISOString().slice(0, 10), _logId: base.indexOf('ts:') === 0 ? '' : base });
+            });
+            const seenId = new Set();
+            const seenTs = new Set();
+            const counted = [];
+            let total = 0;
+            for (let i = 0; i < rows.length; i++) {
+                const row = rows[i];
+                if (!row || !row.ts) continue;
+                const n = Number(row.ts);
+                const ms = n > 100000000000 ? n : n * 1000;
+                if (!ms) continue;
+                const day = String(row.date || new Date(ms).toISOString()).slice(0, 10);
+                if (start && day < start) continue;
+                const logId = row._logId ? String(row._logId).split('|')[0] : '';
+                if (logId && seenId.has(logId)) continue;
+                if (seenTs.has(ms)) continue;
+                let merged = false;
+                for (let p = 0; p < counted.length; p++) {
+                    const prev = counted[p];
+                    if (prev.day !== day || Math.abs(prev.ms - ms) > 30000) continue;
+                    if ((!prev.logId) !== (!logId)) { merged = true; break; }
+                }
+                if (merged) continue;
+                if (logId) seenId.add(logId);
+                seenTs.add(ms);
+                counted.push({ ms: ms, day: day, logId: logId });
+                total++;
             }
-            return n;
+            return total;
         },
         /**
          * How many trains this contract reserves on dateStr (0 if inactive that day).
@@ -4160,7 +4209,7 @@ function runCapture() {
             if (!raw.length) return;
             this._journal = GistJournal.append(this._journal, raw);
             this._saveJournal();
-            this.schedulePush();
+            this.schedulePush(key === 'trained_log' ? 1000 : 5000);
         },
         _holdPushes: false,
         holdPushes() {
@@ -4173,11 +4222,19 @@ function runCapture() {
             try { Storage.set('gist_hold_push', 0); } catch (e) {}
             if (was) this.schedulePush();
         },
-        schedulePush() {
+        schedulePush(delayMs) {
             if (this._holdPushes) return;
             if (!this.ready()) return;
+            const wait = Math.max(400, Number(delayMs) || 5000);
+            const due = Date.now() + wait;
+            if (this._debounce && this._pushDue && this._pushDue <= due) return;
+            this._pushDue = due;
             clearTimeout(this._debounce);
-            this._debounce = setTimeout(() => { this.syncNow('change').catch(() => {}); }, 5000);
+            this._debounce = setTimeout(() => {
+                this._debounce = null;
+                this._pushDue = 0;
+                this.syncNow('change').catch(() => {});
+            }, wait);
         },
         start() {
             if (this._started) return;
@@ -10502,13 +10559,7 @@ const _contractsInNetTop = Storage.getSettings().contractsInNet !== false;
 const _contractTopHtml = (() => {
 const _trainLogF = Storage.getTrainedLog();
 const _allConF = _allSalesFinance.map(c => {
-const _entrF = (_trainLogF[c.buyerEmpId] || []).filter(e => e.ts && e.date >= (c.startDate || ''));
-const _seenF = new Set();
-const _doneF = _entrF.filter(e => {
-const _kF = e._logId || e.ts;
-if (_seenF.has(_kF)) return false;
-_seenF.add(_kF); return true;
-}).length;
+const _doneF = Storage.countContractTrainsDone(c, _trainLogF);
 const _remF  = Math.max(0, (c.totalTrains || 0) - _doneF);
 const _ppt   = c.pricePerTrain || 0;
 const _prepaid = c.prepaidAmount || 0;
@@ -15757,7 +15808,7 @@ if (_seenTs.has(_k)) return false;
 _seenTs.add(_k); return true;
 return true;
 });
-const done = entries.length;
+const done = Storage.countContractTrainsDone(c, log);
 const openEnded = Storage.isOpenEndedContract(c);
 const isFree = Storage.isFreeContract(c);
 const freeAllowance = Storage.getFreeAllowance(c);

@@ -1,5 +1,5 @@
 (function () {
-    const TCM_DASH_VERSION = '11.2.12';
+    const TCM_DASH_VERSION = '11.2.13';
     const J = window.TCMJournal;
     const Life = window.TCMLife;
     const Speed = window.TCMSpeed;
@@ -232,8 +232,9 @@
         const sort = (document.getElementById('c-sort') && document.getElementById('c-sort').value) || 'start';
         const roster = {};
         employees().forEach(e => { roster[String(e.id)] = e; if (e.name) Life.rememberName(state.names, String(e.id), e.name, ''); });
+        function contractSources() { return { flat: state.flat, J: J }; }
         function shown(c) {
-            const done = C.trainsUsed(c, state.life);
+            const done = C.trainsUsed(c, state.life, contractSources());
             const name = Life.displayName({ empId: String(c.buyerEmpId || ''), nameAt: c.buyerName || '' }, state.names) || C.party(c);
             const pos = roster[String(c.buyerEmpId)] && roster[String(c.buyerEmpId)].position || '';
             return { c: c, done: done, name: name, pos: pos, st: C.statusOf(c, done, today), left: C.daysRemaining(c, done, today) };
@@ -248,12 +249,12 @@
             if (sort === 'pay') return C.contractedValue(b.c) - C.contractedValue(a.c);
             return String(b.c.startDate || '').localeCompare(String(a.c.startDate || ''));
         });
-        const sum = C.summary(all, state.life, today);
+        const sum = C.summary(all, state.life, today, contractSources());
         const selected = state.contractId === 'new' ? C.blank('new') : all.find(c => c.id === state.contractId);
         const detail = selected ? contractDetail(selected, shown(selected), roster) : '';
         const body = rows.map(r => '<tr data-open="' + esc(r.c.id) + '"><td>' + esc(r.name) + '</td><td>' + esc(r.pos || '—') + '</td><td><span class="badge ' + esc(r.st) + '">' + esc(r.st) + '</span></td><td>' + esc(r.c.startDate || '—') + '</td><td>' + (r.left == null ? '—' : r.left) + '</td><td>' + r.done + (C.openEnded(r.c) ? '' : ('/' + (r.c.totalTrains || 0))) + '</td><td>' + esc(money(C.contractedValue(r.c))) + '</td></tr>').join('');
         return '<div class="grid">' + card('Active', sum.active) + card('Expiring in 7 days', sum.expiring) + card('Contracted pay', money(sum.value)) + '</div>' +
-            '<p class="notice">These are training contracts from the userscript. Saving here writes the same gist fields the script reads. It does not train anyone or change a Torn position.</p>' +
+            '<p class="notice">These are training contracts from the userscript. A train the script logs shows up here on the next gist check, about every 15 seconds, without another Torn log pull. Saving here writes the same gist fields the script reads. It does not train anyone or change a Torn position.</p>' +
             '<div class="row"><input id="c-q" placeholder="Search name, position, notes" value="' + esc(q) + '">' +
             '<select id="c-status"><option value="">All statuses</option><option value="active"' + (filt === 'active' ? ' selected' : '') + '>Active</option><option value="upcoming"' + (filt === 'upcoming' ? ' selected' : '') + '>Upcoming</option><option value="expiring"' + (filt === 'expiring' ? ' selected' : '') + '>Expiring soon</option><option value="completed"' + (filt === 'completed' ? ' selected' : '') + '>Completed</option><option value="deleted"' + (filt === 'deleted' ? ' selected' : '') + '>Deleted</option></select>' +
             '<select id="c-sort"><option value="start"' + (sort === 'start' ? ' selected' : '') + '>Start date</option><option value="name"' + (sort === 'name' ? ' selected' : '') + '>Name</option><option value="left"' + (sort === 'left' ? ' selected' : '') + '>Days left</option><option value="pay"' + (sort === 'pay' ? ' selected' : '') + '>Pay</option></select>' +
@@ -441,7 +442,7 @@
             '<div class="row"><label>Gist id <input id="gist-id" type="text" value="' + esc(vaultGet('gistId')) + '"></label></div>' +
             '<div class="row"><button class="primary" id="save-secrets">Save locally</button><button id="load-company">Load company</button></div>' +
             '<div class="row"><label><input id="auto-sync" type="checkbox"' + (vaultGet('autoSync') === '0' ? '' : ' checked') + '> Auto-sync</label>' +
-            '<label>Every <select id="auto-interval"><option value="1">1 min</option><option value="3">3 min</option><option value="5">5 min</option><option value="10">10 min</option></select></label>' +
+            '<label>Torn pulls every <select id="auto-interval"><option value="1">1 min</option><option value="3">3 min</option><option value="5">5 min</option><option value="10">10 min</option></select></label>' +
             '<button id="save-auto">Save auto-sync</button></div>' +
             '<div class="row"><label>API calls/min <input id="api-rate" type="number" min="10" max="100" value="' + Speed.rates(rateSetting()).maxPerMin + '"></label><button id="save-rate">Save rate</button></div>' +
             '<p class="notice">This is the same apiRateLimit the userscript syncs. Catch-up uses it. Verification stays at 25%. Torn\'s account cap is 100/minute, shared with PDA and the script.</p>' +
@@ -759,6 +760,13 @@
         const remote = await Sync.readChanged(token, gistId, state.gistFiles);
         const merged = Sync.integrate(state.journal, remote.files);
         const edits = window.TCMRepair.localEdits(J, merged.flat, state.flat);
+        if (remote.unchanged && !edits.length) {
+            state.status = 'Synced';
+            state.error = '';
+            if (!opts.quiet) render();
+            else paintPill();
+            return { unchanged: true };
+        }
         let journal = merged.journal;
         if (edits.length) journal = J.append(journal, edits);
         state.journal = journal;
@@ -794,13 +802,29 @@
         state.status = 'Synced';
         state.error = '';
         if (!opts.quiet) render();
-        else         paintPill();
+        else paintPill();
         const ver = document.getElementById('dash-version');
         if (ver) ver.textContent = 'v' + TCM_DASH_VERSION;
+        return { changed: true };
     }
-    async function autoCycle() {
+    function paintLive() {
+        const name = location.hash.replace('#', '') || 'overview';
+        if (name === 'settings') return;
+        const active = document.activeElement;
+        const main = document.getElementById('main');
+        if (main && active && main.contains(active)) {
+            const tag = active.tagName;
+            if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+        }
+        render();
+    }
+    let lastFullPull = 0;
+    async function autoCycle(reason) {
         await Cache.save(bundle());
         const problems = [];
+        const fullReasons = { interval: 1, manual: 1, open: 1 };
+        const stale = Date.now() - lastFullPull > 60000;
+        const wantFull = !!fullReasons[reason] || ((reason === 'focus' || reason === 'visible' || reason === 'online') && stale);
         async function step(name, fn) {
             try { await fn(); }
             catch (e) {
@@ -813,9 +837,23 @@
                 }
             }
         }
+        let gistChanged = false;
         await step('gist', async () => {
-            if (vaultGet('ghToken') && vaultGet('gistId')) await syncGist({ quiet: true });
+            if (vaultGet('ghToken') && vaultGet('gistId')) {
+                const result = await syncGist({ quiet: true });
+                if (result && result.changed) gistChanged = true;
+            }
         });
+        if (gistChanged) paintLive();
+        if (!wantFull) {
+            if (problems.length) {
+                state.error = problems.join(' · ');
+                return { softError: state.error };
+            }
+            state.error = '';
+            return null;
+        }
+        lastFullPull = Date.now();
         await step('company', async () => {
             if (vaultGet('apiKey')) await loadCompany({ quiet: true });
         });
@@ -825,6 +863,7 @@
         await step('names', async () => {
             if (vaultGet('apiKey')) await resolveNames({ quiet: true, limit: 3 });
         });
+        paintLive();
         if (problems.length) {
             state.error = problems.join(' · ');
             render();
@@ -965,6 +1004,7 @@
     const channel = (typeof BroadcastChannel === 'function') ? new BroadcastChannel('tcm-dash') : null;
     const Auto = window.TCMAutoSync.create({
         intervalMs: function () { return (Number(vaultGet('autoInterval')) || 3) * 60000; },
+        watchMs: function () { return 15000; },
         pushDelayMs: 5000,
         enabled: function () { return vaultGet('autoSync') !== '0'; },
         visible: function () { return document.visibilityState !== 'hidden'; },
