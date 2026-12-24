@@ -1,6 +1,6 @@
 # Install TCM
 
-**Version:** 11.2.13-beta · **Author:** Morrakiu
+**Version:** 11.2.14-beta · **Author:** Morrakiu
 
 1. Install [Tampermonkey](https://www.tampermonkey.net/) or enable custom scripts in Torn PDA.
 2. Open the raw script and choose Install:
@@ -11,7 +11,6 @@ https://raw.githubusercontent.com/Morrakiu/torn-company-manager/Morrakiu-TCM-Bet
 4. Enter a Torn API key. Company data needs company access. Training history needs user log access. Torn PDA may inject a key.
 5. Optional, in Settings:
    - **GitHub Gist** — private sync across your devices. Token with gist scope only, same gist id everywhere. The token stays on that device.
-   - **Google Sheets** — optional one-way export.
    - **Discord** — optional report webhooks.
 
 ### Upgrade from 10.13 or older

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TCM
 // @namespace    TCM
-// @version      11.2.13-beta
+// @version      11.2.14-beta
 // @charset      utf-8
 // @description  Decision-support dashboard for Torn City company directors. Financial tracking, employee effectiveness, training rotation, promotion projections, and recommendations. Company contract steps take one click per move, train, or restore.
 // @author       Morrakiu
@@ -21,8 +21,6 @@
 // @connect      api.jsonbin.io
 // @connect      api.github.com
 // @connect      gist.githubusercontent.com
-// @connect      script.google.com
-// @connect      script.googleusercontent.com
 // @run-at       document-idle
 // @license      MIT
 // @downloadURL  https://raw.githubusercontent.com/Morrakiu/torn-company-manager/Morrakiu-TCM-Beta/Torn_Company_Manager.user.js
@@ -506,7 +504,7 @@
 
 
     const TCM = {
-        VERSION: '11.2.13-beta',
+        VERSION: '11.2.14-beta',
         NS: 'TCM_v2_',
         API_BASE: 'https://api.torn.com',
         API_RATE_LIMIT_MS: 1000,
@@ -734,7 +732,6 @@
                     accuracy: false
                 },
                 rotationMode: 'priority',
-                syncSheets: { finance: true, trains: true, contracts: true, tax: true, stock: true },
                 pageRestriction: 'everywhere',
                 weights: { Wg: 0.25, Wv: 0.25, Wa: 0.25, Wp: 0.25 },
                 uiX: 20, uiY: 80,
@@ -4579,12 +4576,40 @@ function runCapture() {
             this._fail(cfg, err);
             throw err;
         },
+        async publishUsage() {
+            const cfg = this.getCfg();
+            if (!cfg.token || !cfg.gistId) return { skipped: true };
+            if (this._holdPushes) return { held: true };
+            if (this._flight) {
+                _tcmScheduleUsagePublish(true);
+                return { busy: true };
+            }
+            this.arm();
+            const id = this._journal.deviceId;
+            const upload = {};
+            upload['tcm-usage-' + id + '.json'] = JSON.stringify(_tcmUsageFile(id));
+            await this._patchFiles(cfg, upload);
+            return { ok: true };
+        },
         async _doSync() {
+            const cfg = this.getCfg();
+            if (!cfg.token || !cfg.gistId) return { skipped: true };
+            if (this._holdPushes) return { held: true };
+            _tcmBeginTask('gist', 'Syncing gist');
+            try {
+            return await this._doSyncBody();
+            } finally { _tcmEndTask('gist'); }
+        },
+        async _doSyncBody() {
             const cfg = this.getCfg();
             if (!cfg.token || !cfg.gistId) return { skipped: true };
             if (this._holdPushes) return { held: true };
             this.arm();
             this._backupOnce();
+            try {
+                const id = this._journal.deviceId;
+                await this._patchFiles(cfg, { ['tcm-usage-' + id + '.json']: JSON.stringify(_tcmUsageFile(id)) });
+            } catch (e) {}
             let files;
             try { files = await this._fetchAllFiles(cfg); }
             catch (e) { this._fail(cfg, e); throw e; }
@@ -4978,388 +5003,6 @@ function runCapture() {
     };
     _tcmAfterStorageSet = function (key) { GistSync.noteLocalChange(key); };
     try { GistSync.arm(); } catch (e) { console.warn('[TCM] gist arm', e); }
-
-    const GoogleSync = {
-        getCfg() {
-            return Storage.get('google_sync_cfg', {
-                webAppUrl: '',
-                sheetUrl: '',
-                enabled: false,
-                lastSync: null,
-                lastSyncOk: null
-            });
-        },
-        saveCfg(c) { Storage.set('google_sync_cfg', c); },
-
-        async syncAll(state) {
-            const cfg = this.getCfg();
-            if (!cfg.webAppUrl) return null;
-
-
-            const fmtN = n => (n == null ? 0 : Number(n)).toLocaleString('en-US');
-
-            const sheets = [];
-            const _syncCfg = Storage.getSettings().syncSheets || { finance:true, trains:true, contracts:true, tax:true, stock:true, eeranking:true };
-            const snaps = Storage.getSnapshots();
-            if (snaps.length) {
-
-               const sorted = [...snaps].sort((a, b) => b.date.localeCompare(a.date));
-                const _finContractsInNet = Storage.getSettings().contractsInNet !== false;
-                const _paidContracts = Storage.getPaidContracts();
-                const _contractByDate = {};
-                if (_finContractsInNet) {
-                    _paidContracts.forEach(c => {
-                        if (c.paidAt) _contractByDate[c.paidAt] = (_contractByDate[c.paidAt] || 0) + (c.totalEarned || 0);
-                    });
-                }
-                const _finHeader = _finContractsInNet
-                    ? ['Date','Gross Revenue','Salaries','Ad Spend','Net Profit','Contracts Revenue','Adj. Net Profit','Popularity','Efficiency','Environment']
-                    : ['Date','Gross Revenue','Salaries','Ad Spend','Net Profit','Popularity','Efficiency','Environment'];
-                const _finRows = [
-                    _finHeader,
-                    ...sorted.map(s => {
-                        if (_finContractsInNet) {
-                            const _cr = _contractByDate[s.date] || 0;
-                            return [s.date, fmtN(s.daily), fmtN(s.salaries), fmtN(s.adBudget),
-                                fmtN(s.netProfit), fmtN(_cr), fmtN((s.netProfit || 0) + _cr),
-                                fmtN(s.popularity), fmtN(s.efficiency), fmtN(s.environment)];
-                        }
-                        return [s.date, fmtN(s.daily), fmtN(s.salaries), fmtN(s.adBudget),
-                            fmtN(s.netProfit), fmtN(s.popularity), fmtN(s.efficiency), fmtN(s.environment)];
-                    })
-                ];
-                const _gsFinSettings = Storage.getSettings();
-            const _finGoodColor   = _gsFinSettings.finGoodColor       || '#b6d7a8';
-            const _finBadColor    = _gsFinSettings.finBadColor        || '#ea9999';
-            const _finHeaderColor = _gsFinSettings.finHeaderColor     || '#6495ED';
-            const _finColors = (() => {
-                const _fc = [_finHeaderColor];
-                let _lfc = null;
-                for (let _i = 0; _i < sorted.length; _i++) {
-                    const _p = sorted[_i + 1];
-                    if (!_p) { _fc.push(_lfc); }
-                    else if ((sorted[_i].netProfit||0) > (_p.netProfit||0)) { _lfc = _finGoodColor; _fc.push(_finGoodColor); }
-                    else if ((sorted[_i].netProfit||0) < (_p.netProfit||0)) { _lfc = _finBadColor;  _fc.push(_finBadColor);  }
-                    else { _fc.push(_lfc); }
-                }
-                return _fc;
-            })();
-            const _finTextColors = ['#ffffff', ...sorted.map(() => null)];
-                if (_syncCfg.finance !== false) sheets.push({ name: 'Finance', rows: _finRows, rowColors: _finColors, rowTextColors: _finTextColors });
-            }
-
-            const log = Storage.getTrainedLog();
-            const emps = state?.employees || {};
-
-            const _trainFlat = [];
-            for (const [id, entries] of Object.entries(log)) {
-                const name = emps[id]?.name || id;
-                const perDay = {};
-                const seenKeys = new Set();
-                for (const e of entries) {
-                    if (!e.ts) continue;
-                    const key = e._logId || e.ts;
-                    if (seenKeys.has(key)) continue;
-                    seenKeys.add(key);
-                    perDay[e.date] = (perDay[e.date]||0)+1;
-                }
-                Object.entries(perDay).forEach(([date,count])=>_trainFlat.push({ name, date, count }));
-            }
-            const trainSortMode = Storage.get('train_sheet_sort', 'latest');
-            if (trainSortMode === 'user') {
-                _trainFlat.sort((a, b) => a.name.localeCompare(b.name) || b.date.localeCompare(a.date));
-            } else {
-
-                _trainFlat.sort((a, b) => b.date.localeCompare(a.date) || a.name.localeCompare(b.name));
-            }
-            const trainRows = [['Employee','Date','Trains']];
-            _trainFlat.forEach(({ name, date, count }) => trainRows.push([name, date, fmtN(count)]));
-            if (_syncCfg.trains !== false && trainRows.length > 1) sheets.push({
-                name: 'Trains', rows: trainRows,
-                rowColors:    [Storage.getSettings().trainsHeaderColor    || '#6495ED', ...trainRows.slice(1).map(() => null)],
-                rowTextColors:['#ffffff',                                               ...trainRows.slice(1).map(() => null)]
-            });
-
-            const sales = Storage.getTrainSales();
-            if (sales.length) {
-                const sortedSales = [...sales].filter(c => !c.deleted).sort((a, b) => (b.startDate || '').localeCompare(a.startDate || ''));
-
-                const rows = [['Buyer','Date','Trains','Price/Train','Cumulative Earned','Contract Start','Contract End','Total Required','Total Done','Progress']];
-                const rowColors = [Storage.getSettings().contractsHeaderColor || '#000000'];
-                const rowTextColors = ['#ffffff'];
-                sortedSales.forEach((c, cIdx) => {
-                    const _allEntries = (log[c.buyerEmpId] || []).filter(e => e.ts && e.date && e.date >= c.startDate);
-                    const _seen2 = new Set();
-                    const _entries = _allEntries.filter(e => {
-                        const _k2 = e._logId || e.ts;
-                        if (_seen2.has(_k2)) return false;
-                        _seen2.add(_k2); return true;
-                    }).sort((a, b) => (a.ts || 0) - (b.ts || 0));
-                    const _done = _entries.length;
-                    const _remaining = Storage.isOpenEndedContract(c) ? null : Math.max(0, (c.totalTrains || 0) - _done);
-                    const _endDate = (_remaining === 0 || c.active === false) && _entries.length > 0 ? _entries[_entries.length - 1].date : '—';
-
-                    let _rowColor;
-                    if (_done >= c.totalTrains) {
-                        _rowColor = '#d9ead3';
-                    } else if (c.active === false) {
-                        _rowColor = '#EAD1DC';
-                    } else {
-                        _rowColor = '#CFE2F3';
-                    }
-
-                    if (_entries.length === 0) {
-                        rows.push([c.buyerName, '—', '×0', fmtN(c.pricePerTrain), 0, '—', c.startDate, fmtN(c.totalTrains), 0, `0/${c.totalTrains}`]);
-                        rowColors.push(_rowColor);
-                        rowTextColors.push(null);
-                    } else {
-
-                        const _byDate = {};
-                        _entries.forEach(e => { const d = e.date || ''; _byDate[d] = (_byDate[d] || 0) + 1; });
-                        const _dateGroups = Object.entries(_byDate).sort(([a],[b]) => a.localeCompare(b));
-                        let _cumTrains = 0;
-                        _dateGroups.forEach(([date, count], gi) => {
-                            _cumTrains += count;
-                            const _isFirst = gi === 0;
-                            rows.push([
-                                c.buyerName,
-                                date,
-                                count > 1 ? `×${count}` : '×1',
-                                _isFirst ? fmtN(c.pricePerTrain) : '',
-                                fmtN(_cumTrains * c.pricePerTrain),
-                                _isFirst ? _endDate : '',
-                                _isFirst ? c.startDate : '',
-                                _isFirst ? fmtN(c.totalTrains) : '',
-                                _isFirst ? fmtN(_done) : '',
-                                _isFirst ? `${_done}/${c.totalTrains}` : ''
-                            ]);
-                            rowColors.push(_rowColor);
-                            rowTextColors.push(null);
-                        });
-                    }
-
-                    if (cIdx < sortedSales.length - 1) {
-                        rows.push(['', '', '', '', '', '', '', '', '', '']);
-                        rowColors.push(null);
-                        rowTextColors.push(null);
-                    }
-                });
-                if (_syncCfg.contracts !== false) sheets.push({ name: 'Contracts', rows, rowColors, rowTextColors });
-
-            }
-
-
-            const _isLingerieForSync = (state?.typeId === 32 || state?.typeName === 'Lingerie Store');
-            try {
-                const taxCfg = TaxCollection.loadCfg();
-                const taxEmps = state?.employees || {};
-                if (_isLingerieForSync && Object.keys(taxCfg.employees || {}).length) {
-
-
-                    const _isManualOnlySync = taxCfg.manualOnly || false;
-                    let _taxDataForSync = _isManualOnlySync ? null : UI._taxData;
-                    if (!_taxDataForSync && !_isManualOnlySync) {
-                        const _syncApiKey = Storage.getApiKey();
-                        if (_syncApiKey) {
-                            try { _taxDataForSync = await TaxCollection.fetchLogs(_syncApiKey); } catch(_fe) {}
-                        }
-                    }
-                    if (_isManualOnlySync || _taxDataForSync) {
-                    const payments = TaxCollection.mergeManualPayments(
-                        (!_isManualOnlySync && _taxDataForSync)
-                            ? TaxCollection.processPayments(_taxDataForSync, taxEmps, taxCfg)
-                            : {},
-                        taxCfg
-                    );
-                    const periodsToShow = taxCfg.settings?.periodsToShow || 2;
-                    const taxRows = [['Employee','Torn ID','Tax Type','Period Type','Required / Period','This Period Paid','Total Paid','Status','Last Payment','Paid Until','Periods Left']];
-                        const _taxColors = ['#6495ED'];
-                        const _taxTextColors = ['#ffffff'];
-                        const _taxUnsorted = [];
-                        Object.keys(taxEmps).sort().forEach(id => {
-                            const emp = taxEmps[id];
-                            const ec = taxCfg.employees[id] || {};
-                            if (ec.exempt) return;
-                            const periodType = ec.period || 'weekly';
-                            const reqType = ec.type || 'money';
-                            const req = ec.amount || 0;
-                            const reqStr = reqType === 'money' ? fmtN(req) : `${req} Xanax`;
-                            const _puData = TaxCollection.calcPaidUntil(id, taxEmps, payments, taxCfg);
-                        const _curPKey = TaxCollection.currentPeriod(periodType, taxCfg);
-                        const _curBkt = (payments[id] || {})[_curPKey] || { money: 0, items: 0 };
-                        const _curAmt = reqType === 'item' ? _curBkt.items : _curBkt.money;
-                        const _curStr = reqType === 'item' ? `${_curAmt} Xanax` : fmtN(_curAmt);
-                        const _totAmt = _puData ? _puData.totalPaid : 0;
-                        const _totStr = reqType === 'item' ? `${_totAmt} Xanax` : `$${(_totAmt/1e6).toFixed(2)}M`;
-                        const isCovered = _puData && !_puData.expired;
-                        const periodsLeft = _puData ? parseFloat(_puData.periodsLeft) : 0;
-                        const isAboutToExpire = isCovered && periodsLeft < 2;
-                        const statusStr = isCovered ? 'PAID' : 'UNPAID';
-                        let rowColor = '#ea9999';
-                        if (isCovered && !isAboutToExpire) rowColor = '#90EE90';
-                        else if (isAboutToExpire) rowColor = '#FF00FF';
-                        _taxUnsorted.push({
-                            row: [
-                                emp?.name || id, id, reqType, periodType, reqStr,
-                                _curStr,
-                                _totStr,
-                                statusStr,
-                                _puData ? _puData.paidFromStr : '',
-                                _puData ? _puData.paidUntilStr : '',
-                                _puData ? _puData.periodsLeft.toFixed(1) : '0'
-                            ],
-                                isCovered, isAboutToExpire, rowColor
-                            });
-                        });
-                        _taxUnsorted.sort((a, b) => {
-                            if (a.isCovered && !a.isAboutToExpire && !(b.isCovered && !b.isAboutToExpire)) return -1;
-                            if (!(a.isCovered && !a.isAboutToExpire) && b.isCovered && !b.isAboutToExpire) return 1;
-                            if (a.isAboutToExpire && !b.isAboutToExpire) return -1;
-                            if (!a.isAboutToExpire && b.isAboutToExpire) return 1;
-                            return 0;
-                        });
-                        _taxUnsorted.forEach(({ row, rowColor }) => {
-                            taxRows.push(row);
-                            _taxColors.push(rowColor);
-                            _taxTextColors.push(null);
-                        });
-                        if (_syncCfg.tax !== false && taxRows.length > 1) {
-                            sheets.push({ name: 'Tax Collections', rows: taxRows, rowColors: _taxColors, rowTextColors: _taxTextColors });
-                        }
-                    }
-                }
-            } catch(e) { console.warn('[TCM] Tax sync skipped:', e); }
-
-
-            const _spTypeId = state?.typeInt ? Number(state.typeInt) : 0;
-            if (_spTypeId > 0 && state?.typeName && state?.stock && Object.keys(state.stock || {}).length) {
-                const _spData = Storage.getStockPerf().filter(e => e.typeId === _spTypeId);
-                if (_spData.length) {
-                    const _spRows = [['Date','Product','Cost','RRP','Price','Sold','Created','Stock','On Order','Worth','Profit','Net Flow','Employees','Positions']];
-                    const _spSorted = [..._spData].sort((a, b) => b.date.localeCompare(a.date));
-                    _spSorted.forEach((entry, idx) => {
-                        const _prevEntry = _spSorted[idx + 1];
-                        const posStr = Object.entries(entry.positions || {}).map(([k,v])=>`${k}:${v}`).join(' ');
-                        Object.entries(entry.products || {}).forEach(([pName, prod]) => {
-                            const sold   = prod.sold_amount || 0;
-                            const price  = prod.price       || 0;
-                            const cost   = prod.cost        || 0;
-                            const stock  = prod.in_stock    || 0;
-                            const profit = (price - cost) * sold;
-                            const prevProd = _prevEntry?.products?.[pName];
-                            const created  = prevProd != null ? stock - (prevProd.in_stock||0) + sold : '';
-                            const netFlow  = prevProd != null ? (created !== '' ? created - sold : '') : '';
-                            _spRows.push([
-                                entry.date, pName,
-                                fmtN(cost), fmtN(prod.rrp||0), fmtN(price),
-                                fmtN(sold), created !== '' ? fmtN(created) : '—',
-                                fmtN(stock), fmtN(prod.on_order||0),
-                                fmtN(prod.sold_worth||0), fmtN(profit),
-                                netFlow !== '' ? fmtN(netFlow) : '—',
-                                entry.employeeCount, posStr
-                            ]);
-                        });
-                    });
-                    if (_syncCfg.stock !== false) sheets.push({
-                        name: `Stock Performance ${state.typeName}`,
-                        rows: _spRows,
-                        rowColors:     ['#1a1a2e', ...Array(_spRows.length - 1).fill(null)],
-                        rowTextColors: ['#7eb8ff', ...Array(_spRows.length - 1).fill(null)],
-                        appendMode: true
-                    });
-                }
-            }
-
-
-            if (_syncCfg.eeranking !== false && state?.employees) {
-                const _eeDirId = String(state.directorId || '');
-                const _eeRows = [['Employee','Position','WS EE','Merits','Settled-In','Management','Total (ex-Addiction)','Addiction','Total (incl-Addiction)']];
-                Object.entries(state.employees)
-                    .filter(([id, e]) => e.position !== 'Director' && String(id) !== _eeDirId)
-                    .map(([id, emp]) => {
-                        const wsEE = emp.effectiveness?.working_stats || 0;
-                        const merits = emp.effectiveness?.merits || 0;
-                        const settled = emp.effectiveness?.settled_in || 0;
-                        const mgmt = emp.effectiveness?.management || 0;
-                        const addiction = emp.effectiveness?.addiction || 0;
-                        const totalEx = wsEE + merits + settled + mgmt;
-                        return { name: emp.name, position: emp.position, wsEE, merits, settled, mgmt, totalEx, addiction, totalIncl: emp.effectiveness?.total || 0 };
-                    })
-                    .sort((a, b) => b.totalEx - a.totalEx)
-                    .forEach(r => _eeRows.push([r.name, r.position, fmtN(r.wsEE), fmtN(r.merits), fmtN(r.settled), fmtN(r.mgmt), fmtN(r.totalEx), fmtN(r.addiction), fmtN(r.totalIncl)]));
-                if (_eeRows.length > 1) sheets.push({
-                    name: 'EE Ranking',
-                    rows: _eeRows,
-                    rowColors:     ['#1a1a2e', ...Array(_eeRows.length - 1).fill(null)],
-                    rowTextColors: ['#7eb8ff', ...Array(_eeRows.length - 1).fill(null)]
-                });
-            }
-
-            const _managedSheets = ['Finance','Trains','Contracts','Tax Collections','EE Ranking'];
-if (state?.typeName) _managedSheets.push(`Stock Performance ${state.typeName}`);
-const _activeSheetNames = new Set(sheets.map(s => s.name));
-const deleteSheets = _managedSheets.filter(n => !_activeSheetNames.has(n));
-const _syncBody = JSON.stringify({ sheets, deleteSheets });
-            const _isMobileSync = /TornPDA|Android|iPhone/i.test(navigator.userAgent) || window.innerWidth <= 520;
-            if (_isMobileSync) {
-                try {
-                    const _fr = await fetch(cfg.webAppUrl, {
-                        method: 'POST',
-                        body: _syncBody,
-                        headers: { 'Content-Type': 'text/plain' }
-                    });
-                    if (_fr.ok) {
-                        const _c2 = GoogleSync.getCfg();
-                        _c2.lastSync = new Date().toISOString();
-                        _c2.lastSyncOk = true;
-                        GoogleSync.saveCfg(_c2);
-                        return { allOk: true };
-                    }
-                    console.warn('[TCM] Mobile fetch returned status', _fr.status, '— falling through to GM_xmlhttpRequest');
-                } catch(_fErr) {
-                    console.warn('[TCM] Mobile fetch threw:', _fErr.message, '— falling through to GM_xmlhttpRequest');
-                }
-
-            }
-            return new Promise(resolve => {
-                _tcmGmXhr({
-                    method: 'POST',
-                    url: cfg.webAppUrl,
-                    data: _syncBody,
-                    headers: { 'Content-Type': 'text/plain' },
-                    timeout: 30000,
-                    onload(res) {
-                        if (res.status === 200) {
-                            const cfg2 = GoogleSync.getCfg();
-                            cfg2.lastSync = new Date().toISOString();
-                            cfg2.lastSyncOk = true;
-                            GoogleSync.saveCfg(cfg2);
-                            resolve({ allOk: true });
-                        } else {
-                            const cfg2 = GoogleSync.getCfg();
-                            cfg2.lastSync = new Date().toISOString();
-                            cfg2.lastSyncOk = false;
-                            GoogleSync.saveCfg(cfg2);
-                            resolve({ allOk: false });
-                        }
-                    },
-                    onerror(_err) {
-                        console.warn('[TCM] Google Sheets sync error:', _err);
-                        const c2 = GoogleSync.getCfg();
-                        c2.lastSync = new Date().toISOString();
-                        c2.lastSyncOk = false;
-                        GoogleSync.saveCfg(c2);
-                        resolve({ allOk: false });
-                    },
-                    ontimeout() {
-                        console.warn('[TCM] Google Sheets sync timeout');
-                        resolve({ allOk: false });
-                    }
-                });
-            });
-        }
-    };
-
 
     /**
      * Next user/log page. Torn sorts newest-first. `from` and `to` are inclusive
@@ -8128,13 +7771,6 @@ Director-only tools are hidden. Paste a director key in Settings for the full da
             switch (tab) {
                 case 'overview':
                     body.innerHTML = _ub + this._tabOverview(this.state);
-                    tcmById('tcm-overview-sync-btn')?.addEventListener('click', async () => {
-                        const _btn = tcmById('tcm-overview-sync-btn');
-                        if (_btn) { _btn.disabled = true; _btn.textContent = '↑ Syncing...'; }
-                        const _res = await GoogleSync.syncAll(UI.state);
-                        if (_btn) { _btn.disabled = false; _btn.textContent = _res?.allOk ? '✓ Synced' : '⚠ Failed'; setTimeout(() => { const b = tcmById('tcm-overview-sync-btn'); if (b) b.textContent = '↑ Sync Now'; }, 2000); }
-                        if (_res?.allOk) UI._renderTab('overview');
-                    });
                     break;
                                case 'finance':
     body.innerHTML = _ub + this._tabFinance(this.state);
@@ -8347,17 +7983,6 @@ style="background:#0d1117;color:#ddd;border:1px solid #374151;border-radius:3px;
                     TaxCollection.saveCfg(cfg2);
                     editor.closest('td')?.remove();
 
-                    const key = Storage.getApiKey();
-                    if (key) {
-                        try {
-                            const freshLogs = UI._taxData || await TaxCollection.fetchLogs(key).catch(() => null);
-                            if (freshLogs) {
-                                const freshCfg  = TaxCollection.loadCfg();
-                                const freshPayments = TaxCollection.processPayments(freshLogs, UI.state?.employees || {}, freshCfg);
-                                await GoogleSync.syncAll(UI.state);
-                            }
-                        } catch(e) { console.warn('[TCM] Tax sheet sync after manual save:', e); }
-                    }
                     UI._renderTab('finance');
                 });
 
@@ -9930,26 +9555,7 @@ const _col = _pct <= 20 ? '#7eb8ff' : _pct <= 50 ? '#f59e0b' : '#ef4444';
 return `<span style="font-size:11px;font-weight:700;color:${_col};" title="Income rank vs all ${_total} ${typeName} companies">#${_rank}/${_total}</span>`;
 })();
 
-const _gsCfgOv = GoogleSync.getCfg();
-const _gsOvHtml = (() => {
-if (!_gsCfgOv.webAppUrl) return '';
-const _lsOv = _gsCfgOv.lastSync ? new Date(_gsCfgOv.lastSync).toLocaleTimeString() : '';
-const _okOv = _gsCfgOv.lastSyncOk;
-return `<div style="display:flex;gap:6px;align-items:center;padding:4px 0 8px;flex-wrap:wrap;">
-${(_gsCfgOv.sheetUrl || '') ? `<a href="${_gsCfgOv.sheetUrl}" target="_blank" rel="noopener"
-style="background:rgba(126,184,255,0.1);border:1px solid rgba(126,184,255,0.3);
-color:#7eb8ff;border-radius:4px;padding:3px 10px;font-size:11px;font-weight:600;
-text-decoration:none;white-space:nowrap;">📊 Open Sheet ↗</a>` : ''}
-<button id="tcm-overview-sync-btn"
-style="background:rgba(96,165,250,0.1);border:1px solid rgba(96,165,250,0.3);
-color:#7eb8ff;border-radius:4px;padding:3px 10px;font-size:11px;font-weight:600;
-cursor:pointer;white-space:nowrap;">↑ Sync Now</button>
-${_lsOv ? `<span style="font-size:10px;color:${_okOv===false?'#f59e0b':'#4b5563'};">${_okOv===false?'⚠ failed · ':' '}${_lsOv}</span>` : ''}
-</div>`;
-})();
-
 return `
-${_gsOvHtml}
 <div style="display:flex;align-items:center;gap:8px;padding:8px 0 6px;border-bottom:1px solid #2a2a2a;margin-bottom:10px;flex-wrap:wrap;">
 <span style="font-size:15px;font-weight:800;color:#7eb8ff;letter-spacing:0.02em;">${profile?.name || 'Company'}</span>
 <span style="font-size:11px;color:#374151;">—</span>
@@ -15904,9 +15510,6 @@ color:#7eb8ff;border-radius:3px;padding:2px 7px;cursor:pointer;font-size:11px;">
 <button class="tcm-sale-export" data-id="${c.id}"
 style="background:rgba(96,165,250,0.1);border:1px solid rgba(96,165,250,0.3);
 color:#7eb8ff;border-radius:3px;padding:2px 7px;cursor:pointer;font-size:11px;">↓ Export</button>
-<button class="tcm-sale-sync" data-id="${c.id}"
-style="background:rgba(126,184,255,0.08);border:1px solid rgba(126,184,255,0.25);
-color:#7eb8ff;border-radius:3px;padding:2px 7px;cursor:pointer;font-size:11px;">↑ Sheet</button>
 <button class="tcm-sale-archive" data-id="${c.id}"
 style="background:rgba(96,165,250,0.1);border:1px solid rgba(96,165,250,0.3);
 color:#7eb8ff;border-radius:3px;padding:2px 7px;cursor:pointer;font-size:11px;">Archive</button>
@@ -16668,17 +16271,6 @@ const _done = (_pLog[c.buyerEmpId] || []).filter(e => {
                 });
             });
 
-            document.querySelectorAll('.tcm-sale-sync').forEach(btn => {
-                btn.addEventListener('click', async () => {
-                    const _gcfg = GoogleSync.getCfg();
-                    if (!_gcfg.webAppUrl) { alert('Set your Apps Script URL in Settings → Google Sheets Sync first.'); return; }
-                    btn.disabled = true; btn.textContent = '↑ Syncing...';
-                    const _sr = await GoogleSync.syncAll(UI.state);
-                    btn.disabled = false;
-                    btn.textContent = _sr?.allOk ? '✓ Done' : '⚠ Failed';
-                    setTimeout(() => { btn.textContent = '↑ Sheet'; }, 2000);
-                });
-            });
             document.querySelectorAll('.tcm-sale-export').forEach(btn => {
                 btn.addEventListener('click', () => {
                     const sales = Storage.getTrainSales();
@@ -16720,15 +16312,13 @@ const _done = (_pLog[c.buyerEmpId] || []).filter(e => {
 
             document.querySelectorAll('.tcm-sale-delete').forEach(btn => {
     btn.addEventListener('click', async () => {
-        if (!confirm('Remove this contract? It will be removed from Google Sheets on the next sync.')) return;
+        if (!confirm('Remove this contract?')) return;
         const delId = btn.dataset.id;
         const sales = Storage.getTrainSales();
         const idx = sales.findIndex(s => s.id === delId);
         if (idx >= 0) { sales[idx].active = false; sales[idx].deleted = true; sales[idx].updatedAt = Date.now(); Storage.saveTrainSales(sales); }
 
         Storage.set('paid_contracts', Storage.getPaidContracts().filter(c => c.id !== delId));
-        const _gcDel = GoogleSync.getCfg();
-        if (_gcDel.webAppUrl) GoogleSync.syncAll(UI.state).catch(() => {});
         this._renderTab('calc');
     });
 });
@@ -16972,66 +16562,6 @@ color:#ddd;padding:4px 6px;font-size:12px;text-align:center;font-family:'JetBrai
                 })()}
 ${GistSync.settingsHTML()}
 <hr class="tcm-divider">
-                <div class="tcm-section-label">Google Sheets Auto-Sync</div>
-
-                ${(() => {
-                    const _ssc = Storage.getSettings().syncSheets || { finance:true, trains:true, contracts:true, tax:true, stock:true };
-                    const _mkChk = (key, label) => `<label style="display:flex;align-items:center;gap:5px;cursor:pointer;font-size:12px;color:#ddd;white-space:nowrap;">
-<input type="checkbox" class="tcm-sync-sheet-chk" data-key="${key}" ${_ssc[key]!==false?'checked':''} style="accent-color:#7eb8ff;width:13px;height:13px;"/> ${label}</label>`;
-                    return `<div style="padding:8px 10px;background:#111827;border:1px solid #2a2a2a;border-radius:5px;margin-bottom:8px;">
-<div style="font-size:11px;font-weight:700;color:#888;text-transform:uppercase;letter-spacing:0.06em;margin-bottom:8px;">Sheets to Sync</div>
-<div style="display:flex;gap:12px;flex-wrap:wrap;">
-${_mkChk('finance','Finance')}
-${_mkChk('trains','Trains')}
-${_mkChk('contracts','Contracts')}
-${_mkChk('tax','Tax Collections')}
-${_mkChk('stock','Stock Performance')}
-${_mkChk('eeranking','EE Ranking')}
-</div>
-<button id="tcm-sync-sheets-save" class="tcm-btn" style="margin-top:8px;font-size:11px;padding:3px 10px;">Save Selection</button>
-</div>`;
-                })()}
-                ${(() => {
-                    const _gc = GoogleSync.getCfg();
-                    const _ls = _gc.lastSync ? new Date(_gc.lastSync).toLocaleTimeString() : 'Never';
-                    return `
-<div class="tcm-notice" style="font-size:11px;">
-<strong style="color:#7eb8ff;">No API keys needed.</strong> 1) Create a Google Sheet. 2) Go to <strong>Extensions → Apps Script</strong>. 3) Delete all code, paste the snippet below, click Save. 4) Click <strong>Deploy → New deployment → Web App</strong> — set "Execute as: Me" and "Who has access: Anyone" — click Deploy and authorise. 5) Copy the Web App URL and paste it below.
-</div>
-<textarea id="tcm-gsync-script-box" readonly style="background:#0a0e14;border:1px solid #2a2a2a;border-radius:4px;padding:6px 8px;margin-bottom:8px;font-family:'JetBrains Mono',monospace;font-size:10px;color:#9ca3af;width:100%;box-sizing:border-box;resize:none;height:56px;"></textarea><button id="tcm-gsync-copy-btn" style="background:rgba(126,184,255,0.08);border:1px solid rgba(126,184,255,0.2);color:#7eb8ff;border-radius:3px;padding:3px 8px;cursor:pointer;font-size:11px;margin-bottom:8px;">Copy Script</button>
-<label style="font-size:12px;color:#9ca3af;margin-bottom:3px;display:block;">Apps Script Web App URL</label>
-<input class="tcm-input" id="tcm-gsync-url" type="text" placeholder="https://script.google.com/macros/s/..." value="${_gc.webAppUrl || _gc.url || ''}" style="width:100%;box-sizing:border-box;margin-bottom:8px;" />
-<label style="font-size:12px;color:#9ca3af;margin-bottom:3px;display:block;">Google Sheet URL <span style="color:#4b5563;">(for Open Sheet button)</span></label>
-<input class="tcm-input" id="tcm-gsync-sheeturl" type="text" placeholder="https://docs.google.com/spreadsheets/d/..." value="${_gc.sheetUrl || ''}" style="width:100%;box-sizing:border-box;margin-bottom:8px;" />
-<div style="display:flex;gap:8px;align-items:center;margin-bottom:6px;flex-wrap:wrap;">
-<div style="margin-top:8px;font-size:12px;color:#9ca3af;">
-Train sheet sort:
-<label><input type="radio" name="tcm-train-sort" value="latest" ${Storage.get('train_sheet_sort','latest')==='latest'?'checked':''}> Latest first</label>
-<label style="margin-left:10px;"><input type="radio" name="tcm-train-sort" value="user" ${Storage.get('train_sheet_sort','latest')==='user'?'checked':''}> By employee</label>
-</div>
-<label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;color:#ddd;">
-<input type="checkbox" id="tcm-gsync-enabled" ${_gc.enabled ? 'checked' : ''} style="accent-color:#7eb8ff;width:14px;height:14px;" />
-Auto-sync on every refresh
-</label>
-</div>
-<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
-<button class="tcm-btn green" id="tcm-gsync-save">Save</button>
-<button class="tcm-btn" id="tcm-gsync-now">↑ Sync Now</button>
-</div>
-<div style="font-size:11px;color:#888;">Last sync: <span style="color:${_gc.lastSyncOk ? '#7eb8ff' : '#f59e0b'};">${_ls}${_gc.lastSync ? (_gc.lastSyncOk ? ' ✓' : ' ⚠ failed') : ''}</span></div>`;
-                })()}
-                <hr class="tcm-divider">
-                <div class="tcm-section-label">Google Sheets — Sheet Colors</div>
-
-                    <div style="display:flex;gap:24px;align-items:flex-end;flex-wrap:wrap;margin-bottom:10px;">
-                    <div><div style="font-size:11px;color:#9ca3af;margin-bottom:3px;">↑ Profit up</div>
-                        <input type="color" id="tcm-fin-good-color" value="${Storage.getSettings().finGoodColor || '#b6d7a8'}" style="width:50px;height:28px;border:1px solid #374151;border-radius:3px;cursor:pointer;padding:2px;" /></div>
-                    <div><div style="font-size:11px;color:#9ca3af;margin-bottom:3px;">↓ Profit down</div>
-                        <input type="color" id="tcm-fin-bad-color" value="${Storage.getSettings().finBadColor || '#ea9999'}" style="width:50px;height:28px;border:1px solid #374151;border-radius:3px;cursor:pointer;padding:2px;" /></div>
-                </div>
-                </div>
-                <button class="tcm-btn" id="tcm-fin-colors-save" style="margin-bottom:12px;">Save Sheet Colors</button>
-                <hr class="tcm-divider">
                 <div class="tcm-section-label">Discord Reports</div>
                 <div class="tcm-notice" style="font-size:11px;line-height:1.55;margin-bottom:8px;">
                     Optional Discord webhooks. <strong>Permanent log</strong> appends a new message each post.
@@ -17184,10 +16714,6 @@ try { localStorage.removeItem('TCM_snapshots_mirror'); } catch(e) {}
                         try { localStorage.setItem('TCM_snapshots_mirror', JSON.stringify(deduped)); } catch(e) {}
                         alert(`Done. ${added} added, ${updated} updated. Total: ${deduped.length} snapshots.`);
                         tcmById('tcm-tornstats-paste').value = '';
-                        const _gsCfgTs = GoogleSync.getCfg();
-                        if (_gsCfgTs.enabled && _gsCfgTs.webAppUrl) {
-                            GoogleSync.syncAll(UI.state).catch(() => {});
-                        }
                         this._renderSettings();
                     } catch (err) {
                         alert('Failed to parse file: ' + err.message);
@@ -17317,45 +16843,6 @@ tcmById('tcm-clear-log').addEventListener('click', () => {
                 }
             });
 
-{
-    const _gsb = tcmById('tcm-gsync-script-box');
-    if (_gsb) _gsb.value = "function doPost(e){const ss=SpreadsheetApp.getActiveSpreadsheet(),data=JSON.parse(e.postData.contents);(data.deleteSheets||[]).forEach(function(n){var _ds=ss.getSheetByName(n);if(_ds)try{ss.deleteSheet(_ds)}catch(e){}});data.sheets.forEach(s=>{const isPerf=s.appendMode===true;let sh=ss.getSheetByName(s.name)||ss.insertSheet(s.name);if(!isPerf){sh.clearContents();sh.clearFormats();try{const f=sh.getFilter();if(f)f.remove()}catch(ex){}}if(s.rows&&s.rows.length){const nr=s.rows.length,nc=s.rows[0].length;if(isPerf){let existRows=sh.getLastRow();if(existRows<1){sh.getRange(1,1,1,nc).setValues([s.rows[0]]);const hdrBg=s.rowColors&&s.rowColors[0]?s.rowColors[0]:'#1a1a2e',hdrFg=s.rowTextColors&&s.rowTextColors[0]?s.rowTextColors[0]:'#7eb8ff';sh.getRange(1,1,1,nc).setFontWeight('bold').setBackground(hdrBg).setFontColor(hdrFg);existRows=1;}const dataRows=s.rows.slice(1);if(dataRows.length>0){const existData=existRows>1?sh.getRange(2,1,existRows-1,nc).getValues():[];const existDates=new Set(existData.map(r=>String(r[0])));const newRows=dataRows.filter(r=>!existDates.has(String(r[0])));if(newRows.length>0){sh.getRange(existRows+1,1,newRows.length,nc).setValues(newRows);}}}else{sh.getRange(1,1,nr,nc).setValues(s.rows);if(s.rowColors){for(let i=0;i<nr;i++){const bg=s.rowColors[i];if(bg)sh.getRange(i+1,1,1,nc).setBackground(bg)}}if(s.rowTextColors){for(let i=0;i<nr;i++){const fg=s.rowTextColors[i];if(fg)sh.getRange(i+1,1,1,nc).setFontColor(fg)}}const hdrBg=s.rowColors&&s.rowColors[0]?s.rowColors[0]:'#2a2a2a',hdrFg=s.rowTextColors&&s.rowTextColors[0]?s.rowTextColors[0]:'#ddd';sh.getRange(1,1,1,nc).setFontWeight('bold').setBackground(hdrBg).setFontColor(hdrFg);if(s.name==='Trains'&&nr>1)sh.getRange(1,1,nr,nc).createFilter();}sh.autoResizeColumns(1,nc);for(let c=1;c<=nc;c++)if(sh.getColumnWidth(c)<100)sh.setColumnWidth(c,100);}});return ContentService.createTextOutput(JSON.stringify({ok:true})).setMimeType(ContentService.MimeType.JSON)}";}
-tcmById('tcm-gsync-copy-btn')?.addEventListener('click', function() {
-    const _sboxEl = tcmById('tcm-gsync-script-box');
-    const text = _sboxEl ? (_sboxEl.value || _sboxEl.textContent || '') : '';
-    const btn = this;
-    function fallback() {
-                    const ta = document.createElement('textarea');
-                    ta.value = text;
-                    ta.style.cssText = 'position:fixed;opacity:0;top:0;left:0;width:1px;height:1px;';
-                    document.body.appendChild(ta);
-                    ta.focus(); ta.select();
-                    let ok = false;
-                    try { ok = document.execCommand('copy'); } catch(e) {}
-                    document.body.removeChild(ta);
-                    btn.textContent = ok ? '✓ Copied!' : '✗ Failed — select manually';
-                    setTimeout(() => { btn.textContent = 'Copy Script'; }, ok ? 1500 : 2500);
-                }
-                if (navigator.clipboard && navigator.clipboard.writeText) {
-                    navigator.clipboard.writeText(text)
-                        .then(() => { btn.textContent = '✓ Copied!'; setTimeout(() => { btn.textContent = 'Copy Script'; }, 1500); })
-                        .catch(fallback);
-                } else {
-                    fallback();
-                }
-            });
-            tcmById('tcm-sync-sheets-save')?.addEventListener('click', () => {
-                const s2 = Storage.getSettings();
-                s2.syncSheets = {};
-                document.querySelectorAll('.tcm-sync-sheet-chk').forEach(cb => {
-                    s2.syncSheets[cb.dataset.key] = cb.checked;
-                });
-                Storage.saveSettings(s2);
-                const btn = tcmById('tcm-sync-sheets-save');
-                if (btn) { btn.textContent = '✓ Saved'; setTimeout(() => { btn.textContent = 'Save Selection'; }, 1500); }
-            });
-
-
             tcmById('tcm-discord-save')?.addEventListener('click', () => {
                 const cfg = Discord.getCfg();
                 cfg.logWebhook = (tcmById('tcm-discord-log-hook')?.value || '').trim();
@@ -17423,40 +16910,6 @@ tcmById('tcm-gsync-copy-btn')?.addEventListener('click', function() {
             GistSync.bindSettings(this);
             if (typeof API.ensureTrainingLogType === 'function') API.ensureTrainingLogType().catch(() => {});
 
-            tcmById('tcm-gsync-save')?.addEventListener('click', () => {
-                const cfg = GoogleSync.getCfg();
-                cfg.webAppUrl = tcmById('tcm-gsync-url')?.value.trim() || '';
-                cfg.sheetUrl  = tcmById('tcm-gsync-sheeturl')?.value.trim() || '';
-                cfg.enabled = tcmById('tcm-gsync-enabled')?.checked || false;
-                GoogleSync.saveCfg(cfg);
-                const btn = tcmById('tcm-gsync-save');
-                if (btn) { btn.textContent = '✓ Saved'; setTimeout(() => { btn.textContent = 'Save'; }, 1500); }
-                this._renderSettings();
-            });
-            tcmById('tcm-gsync-now')?.addEventListener('click', async () => {
-                const btn = tcmById('tcm-gsync-now');
-                const url = tcmById('tcm-gsync-url')?.value.trim();
-                if (!url) { if (btn) { btn.textContent = '⚠ No URL'; setTimeout(() => { btn.textContent = '↑ Sync Now'; }, 2500); } return; }
-                const cfg = GoogleSync.getCfg(); cfg.webAppUrl = url; GoogleSync.saveCfg(cfg);
-                if (btn) { btn.textContent = '↑ Syncing...'; btn.disabled = true; }
-                const result = await GoogleSync.syncAll(UI.state);
-                if (btn) { btn.disabled = false; }
-                if (result?.allOk) {
-                    if (btn) { btn.textContent = '✓ Synced!'; setTimeout(() => { btn.textContent = '↑ Sync Now'; }, 2000); }
-                } else {
-        if (btn) { btn.textContent = '⚠ Sync Failed'; btn.style.color = '#f59e0b'; setTimeout(() => { btn.textContent = '↑ Sync Now'; btn.style.color = ''; }, 4000); }
-        const _sErrEl = document.createElement('div');
-        _sErrEl.style.cssText = 'color:#f59e0b;font-size:11px;margin-top:6px;padding:6px 10px;background:rgba(245,158,11,0.08);border:1px solid rgba(245,158,11,0.3);border-radius:4px;';
-        _sErrEl.textContent = 'Sync failed — check your Web App URL and re-deploy with "Anyone can access" if needed.';
-        btn?.parentElement?.appendChild(_sErrEl);
-        setTimeout(() => _sErrEl?.remove(), 7000);
-    }
-    this._renderSettings();
-            });
-
-            document.querySelectorAll('input[name="tcm-train-sort"]').forEach(r => {
-                r.addEventListener('change', e => Storage.set('train_sheet_sort', e.target.value));
-            });
             tcmById('tcm-tornstats-import')?.addEventListener('click', () => {
                 const text  = tcmById('tcm-tornstats-paste')?.value || '';
                 const resEl = tcmById('tcm-tornstats-result');
@@ -17531,22 +16984,14 @@ tcmById('tcm-tornstats-paste').value = '';
                 if (resEl) resEl.innerHTML = `<span style="color:#7eb8ff;">✓ ${added} new snapshots added, ${updated} updated.</span>`;
                 this._renderSettings();
             });
-            tcmById('tcm-fin-colors-save')?.addEventListener('click', () => {
-                const _fcs = Storage.getSettings();
-                _fcs.finGoodColor         = tcmById('tcm-fin-good-color')?.value         || '#b6d7a8';
-                _fcs.finBadColor          = tcmById('tcm-fin-bad-color')?.value          || '#ea9999';
-                Storage.saveSettings(_fcs);
-                const _fcBtn = tcmById('tcm-fin-colors-save');
-                if (_fcBtn) { _fcBtn.textContent = '✓ Saved'; setTimeout(() => { _fcBtn.textContent = 'Save Sheet Colors'; }, 1500); }
-            });
             tcmById('tcm-full-backup-btn')?.addEventListener('click', () => {
                 const _bkKeys = [
                     'settings','snapshots','trained_log','rotation','train_sales','paid_contracts',
                     'ranking_cache','benchmark_cache_v2','bench_rosters_same_0','bench_rosters_same_1',
                     'bench_rosters_above_0','bench_rosters_above_1','bench_rosters_top_0','bench_rosters_top_1',
-                    'wageMultipliers','wageExcluded','overrides','google_sync_cfg','tax_collection',
+                    'wageMultipliers','wageExcluded','overrides','tax_collection',
                     'weekly_template','schedule_config','schedule_overrides','processed_log_ids',
-                    'rec_dismissed','rec_snooze','last_company_id','train_sheet_sort'
+                    'rec_dismissed','rec_snooze','last_company_id'
                 ];
                 const _bkOut = {
                     version: TCM.VERSION,
@@ -17576,7 +17021,10 @@ tcmById('tcm-tornstats-paste').value = '';
                         const _bk = JSON.parse(_raw);
                         if (!_bk.data || typeof _bk.data !== 'object') { alert('Invalid backup file — missing data object.'); return; }
                         if (!confirm(`Restore TCM backup from ${_bk.exportedAt || 'unknown date'}?\n\nThis will OVERWRITE all current TCM data. Cannot be undone.`)) return;
-                        Object.entries(_bk.data).forEach(([k, v]) => { _tcmGmSet(TCM.NS + k, v); });
+                        Object.entries(_bk.data).forEach(([k, v]) => {
+                            if (k === 'google_sync_cfg' || k === 'train_sheet_sort') return;
+                            _tcmGmSet(TCM.NS + k, v);
+                        });
                         if (_bk.apiKey) _tcmGmSet(TCM.NS + 'apiKey', _bk.apiKey);
                         if (_bk.snapshots_ls_mirror) {
                             try { localStorage.setItem('TCM_snapshots_mirror', _bk.snapshots_ls_mirror); } catch(e) {}
@@ -18859,7 +18307,9 @@ return key;
 
 
 fetchLogs(apiKey) {
+_tcmBeginTask('tax', 'Loading tax collections');
 return new Promise((resolve) => {
+const done = (value) => { _tcmEndTask('tax'); resolve(value); };
 let moneyDone = false, itemDone = false;
 let moneyLogs = {}, itemLogs = {};
 let _fetchStatus = { money: 'pending', item: 'pending' };
@@ -18873,7 +18323,7 @@ clearTimeout(_tcMaster);
 const combined = { ...moneyLogs, ...itemLogs };
 combined._fetchStatus = _fetchStatus;
 combined._fetchCount  = Object.keys(moneyLogs).length + Object.keys(itemLogs).length;
-resolve(combined);
+done(combined);
 }
 };
 
@@ -18887,7 +18337,7 @@ moneyDone = true; itemDone = true;
 const combined = { ...moneyLogs, ...itemLogs };
 combined._fetchStatus = _fetchStatus;
 combined._fetchCount  = Object.keys(moneyLogs).length + Object.keys(itemLogs).length;
-resolve(combined);
+done(combined);
 }
 }, 10000);
 
@@ -19830,6 +19280,8 @@ const keys = Storage.getProxyKeys().filter(k => k.apiKey);
 if (!keys.length) return;
 if (this._proxyAutoRefreshing) return;
 this._proxyAutoRefreshing = true;
+_tcmBeginTask('proxy', 'Refreshing proxy companies');
+try {
 
 const btn      = tcmById('proxy-refresh-all-btn');
 const progress = tcmById('proxy-refresh-progress');
@@ -19886,6 +19338,10 @@ Storage.saveProxyLastFetch(lastFetch);
             if (!silent && btn) { btn.disabled = false; btn.textContent = '✓ Done'; setTimeout(() => { btn.textContent = '↺ Refresh All Companies'; }, 2000); }
             if (!silent && progress) progress.textContent = `✓ ${keys.length} compan${keys.length!==1?'ies':'y'} refreshed.`;
             if (['proxy_keys','proxy_compare','proxy_history'].includes(UI._currentTab)) UI._renderTab(UI._currentTab);
+} finally {
+            this._proxyAutoRefreshing = false;
+            _tcmEndTask('proxy');
+}
         },
 
         _startProxyAutoRefresh() {
@@ -19968,6 +19424,7 @@ if (!Storage.getApiKey()) { UI.showSetup(); return; }
             if (silent && (tcmById('tcm-key-input') || tcmById('tcm-company-key-input'))) return;
             if (this._refreshInFlight) { console.log('[TCM] refresh() skipped — already in progress.'); return; }
             this._refreshInFlight = true;
+            _tcmBeginTask('refresh', 'Refreshing company');
             _tcmGmSet('TCM_last_api_ts', String(Date.now()));
 
 
@@ -20313,14 +19770,6 @@ console.log('[TCM DEBUG] myTornId resolved to:', JSON.stringify(myTornId));
                 {
 
                 try { Discord.maybeAutoPost(state); } catch (_de) { console.warn('[TCM] Discord auto', _de); }
-
-                    const _gsCfg = GoogleSync.getCfg();
-                    const _gsUrl = _gsCfg.webAppUrl || _gsCfg.url;
-                    const _gsLastSync = _gsCfg.lastSync ? new Date(_gsCfg.lastSync).getTime() : 0;
-                    const _gsSyncDue = Date.now() - _gsLastSync > 5 * 60 * 1000;
-                    if (_gsCfg.enabled && _gsUrl && _gsSyncDue) {
-                        GoogleSync.syncAll(state).catch(e => console.warn('[TCM] Google Sync failed:', e));
-                    }
                 }
 
 } catch (err) {
@@ -20330,11 +19779,19 @@ console.log('[TCM DEBUG] myTornId resolved to:', JSON.stringify(myTornId));
                 else UI.showError(_fail.message);
             } finally {
                 this._refreshInFlight = false;
+                _tcmEndTask('refresh');
             }
         },
 
 
 async rebuildFullTrainingHistory() {
+            const key = Storage.getApiKey();
+            if (!key) { alert('No API key set.'); return; }
+            _tcmBeginTask('history', 'Rebuilding training history');
+            try { await this._rebuildFullTrainingHistoryBody(); }
+            finally { _tcmEndTask('history'); }
+        },
+        async _rebuildFullTrainingHistoryBody() {
             const key = Storage.getApiKey();
             if (!key) { alert('No API key set.'); return; }
             const empIds = Object.keys(UI.state?.employees || {});
@@ -20369,6 +19826,12 @@ async rebuildFullTrainingHistory() {
         _benchFetchError: null,
 
 startBenchmarkFetch: async function(typeInt, profile, myStars, myCapacity, selectedCategory, benchSameSize, fetchCount, fetchWorkingStats) {
+            _tcmBeginTask('benchmark', 'Fetching benchmark');
+            try {
+            await this._startBenchmarkFetchBody(typeInt, profile, myStars, myCapacity, selectedCategory, benchSameSize, fetchCount, fetchWorkingStats);
+            } finally { _tcmEndTask('benchmark'); }
+},
+_startBenchmarkFetchBody: async function(typeInt, profile, myStars, myCapacity, selectedCategory, benchSameSize, fetchCount, fetchWorkingStats) {
             const MAX_FETCH = Math.max(1, Math.min(300, parseInt(fetchCount) || 50));
             const _myCompanyId = String(profile?.ID || profile?.id || '');
   const _myIncome    = profile?.daily_income || 0;
@@ -20570,6 +20033,7 @@ async fetchRankingIfStale(typeInt) {
 if (!typeInt) return;
 const _rc = Storage.getRankingCache();
 if (_rc && Number(_rc.typeInt) === Number(typeInt) && (Date.now() - (_rc.ts || 0)) < 4 * 3600000 && (_rc._v || 0) >= 4) return;
+_tcmBeginTask('ranking', 'Fetching ranking');
 try {
 let _allCos = [], _offset = 0;
 const _maxPages = 10;
@@ -20607,7 +20071,7 @@ Storage.saveRankingCache({ ts: Date.now(), typeInt, companies: _allCos, _v: 5 })
       console.warn('[TCM] Ranking fetch failed:', e);
       Storage.set('ranking_fetch_error', { msg: e?.msg || e?.message || String(e), code: e?.code ?? null, ts: Date.now() });
       if (UI._currentTab === 'overview' && UI.state) UI._renderTab('overview');
-  }
+  } finally { _tcmEndTask('ranking'); }
 },
 
         init() {
@@ -23528,6 +22992,54 @@ const trainNextBtn = tcmById('tcm-train-next-btn');
         return { url: safe, via: 'anchor' };
     }
 
+    const _tcmTaskStack = [];
+    let _tcmUsagePublishTimer = 0;
+    let _tcmUsagePublishDue = 0;
+    let _tcmUsageLastPublish = 0;
+    let _tcmTaskBeat = 0;
+    function _tcmCurrentTask() {
+        if (!_tcmTaskStack.length) return { task: '', taskAt: 0 };
+        const top = _tcmTaskStack[_tcmTaskStack.length - 1];
+        return { task: top.label, taskAt: top.at };
+    }
+    function _tcmBeginTask(id, label) {
+        _tcmTaskStack.push({ id: id, label: String(label || id).slice(0, 80), at: Date.now() });
+        _tcmScheduleUsagePublish(true);
+        if (!_tcmTaskBeat) {
+            _tcmTaskBeat = setInterval(function () {
+                if (!_tcmTaskStack.length) {
+                    clearInterval(_tcmTaskBeat);
+                    _tcmTaskBeat = 0;
+                    return;
+                }
+                const top = _tcmTaskStack[_tcmTaskStack.length - 1];
+                top.at = Date.now();
+                _tcmScheduleUsagePublish(true);
+            }, 15000);
+        }
+    }
+    function _tcmEndTask(id) {
+        for (let i = _tcmTaskStack.length - 1; i >= 0; i--) {
+            if (_tcmTaskStack[i].id === id) { _tcmTaskStack.splice(i, 1); break; }
+        }
+        _tcmScheduleUsagePublish(true);
+    }
+    function _tcmScheduleUsagePublish(soon) {
+        try { if (typeof GistSync === 'undefined' || !GistSync.ready()) return; } catch (e) { return; }
+        const now = Date.now();
+        const gap = soon ? 1500 : 15000;
+        const due = Math.max(now + (soon ? 400 : 0), (_tcmUsageLastPublish || 0) + gap);
+        if (_tcmUsagePublishTimer && _tcmUsagePublishDue && _tcmUsagePublishDue <= due) return;
+        _tcmUsagePublishDue = due;
+        clearTimeout(_tcmUsagePublishTimer);
+        _tcmUsagePublishTimer = setTimeout(function () {
+            _tcmUsagePublishTimer = 0;
+            _tcmUsagePublishDue = 0;
+            Promise.resolve().then(function () { return GistSync.publishUsage(); }).then(function (res) {
+                if (res && res.ok) _tcmUsageLastPublish = Date.now();
+            }).catch(function () {});
+        }, Math.max(400, due - now));
+    }
     function _tcmNoteTornCall() {
         const now = Date.now();
         const day = new Date(now).toISOString().slice(0, 10);
@@ -23537,10 +23049,16 @@ const trainNextBtn = tcmById('tcm-train-next-btn');
         bag.stamps = (bag.stamps || []).filter(t => now - Number(t) < 180000);
         bag.stamps.push(now);
         Storage.set('api_usage_v1', bag);
+        _tcmScheduleUsagePublish(false);
     }
     function _tcmUsageFile(deviceId) {
         const bag = Storage.get('api_usage_v1', { day: '', today: 0, stamps: [] });
-        return { schema: 2, kind: 'usage', deviceId: deviceId, at: new Date().toISOString(), day: bag.day || '', today: Number(bag.today) || 0, stamps: bag.stamps || [] };
+        const cur = _tcmCurrentTask();
+        return {
+            schema: 2, kind: 'usage', deviceId: deviceId, at: new Date().toISOString(),
+            day: bag.day || '', today: Number(bag.today) || 0, stamps: bag.stamps || [],
+            task: cur.task, taskAt: cur.taskAt
+        };
     }
 
     if (typeof window !== 'undefined' && window.__TCM_TEST_HOOKS) {
@@ -23561,6 +23079,9 @@ const trainNextBtn = tcmById('tcm-train-next-btn');
         window.__TCM_TEST_HOOKS.defaultDashboardUrl = TCM.DASHBOARD_URL;
         window.__TCM_TEST_HOOKS.noteTornCall = _tcmNoteTornCall;
         window.__TCM_TEST_HOOKS.usageFile = _tcmUsageFile;
+        window.__TCM_TEST_HOOKS.beginTask = _tcmBeginTask;
+        window.__TCM_TEST_HOOKS.endTask = _tcmEndTask;
+        window.__TCM_TEST_HOOKS.currentTask = _tcmCurrentTask;
     }
     tcmBoot();
 

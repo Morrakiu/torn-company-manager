@@ -2,7 +2,7 @@
 
 Tampermonkey and Torn PDA userscript for company directors on [Torn](https://www.torn.com).
 
-**Version:** 11.2.13-beta  
+**Version:** 11.2.14-beta  
 **Author:** Morrakiu  
 **Install / updates:** [Torn_Company_Manager.user.js](./Torn_Company_Manager.user.js) on branch `Morrakiu-TCM-Beta`
 
@@ -16,7 +16,7 @@ Decision support only. It does not train, restock, or message for you.
 
 - Company, finance, stock, and employee effectiveness from the Torn API
 - Training log import from `/v2/user/log` type 6263, promotion and rotation planning
-- Optional Discord reports and a one-way Google Sheets export
+- Optional Discord reports
 - Private GitHub Gist sync between your own browsers and Torn PDA
 
 ## API key
@@ -92,13 +92,17 @@ Use the same private gist id as the script. The dashboard is its own device (`tc
 
 The dashboard syncs on its own while the tab is visible: on open, when it regains focus, when the browser comes back online, and every few minutes. A hidden tab waits. If several tabs are open, one of them syncs and the others refresh from the local cache. Local edits are pushed to the gist after a short pause. Torn requests stay under 40 a minute, back off on code 5, and never go to www.torn.com. The status pill shows Syncing, Synced, Offline, or Sync error. Sync now still runs immediately. Settings can turn auto-sync off or pick 1, 3, 5, or 10 minutes. The page can be installed, and a service worker stores the app shell on this device only.
 
+The header bar is the userscript's Torn API usage, not the dashboard's. It shows script calls in the last 60 seconds against Torn's 100/minute account cap, plus today's script total. Each script device writes `tcm-usage-<deviceId>.json`. The dashboard adds those files together, because the 100/minute cap is shared. Dashboard Torn calls are omitted. While a long script job is running, the same bar names that task: refreshing company data, rebuilding training history, syncing the gist, fetching the benchmark, loading tax collections, fetching ranking, or refreshing proxy companies. A task older than 90 seconds is hidden. The script does not write the gist on every API call. It publishes the usage file at most about every 15 seconds while calls continue, and sooner when a task starts or ends. A visible dashboard checks the gist about every 15 seconds, so a new count or task usually appears within about half a minute. Older script builds still write usage without a task field; the bar then shows the count only.
+
 The dashboard stores Torn logs, company snapshots, names, the folded journal, and lifetime rows in this browser's IndexedDB. Opening the page shows that cache with no network request. The next log pull starts at the newest cached time, overlaps one day, skips duplicate log ids, and backfills gaps left by an interrupted pull. If the gist's latest revision is unchanged, the file bodies are not downloaded again. Export and import stay on this device. Clear cache asks first and does not change the gist. An empty cache does not delete gist fields.
 
 If a count or a contract is still wrong after 11.2.3 has synced, open the dashboard Sync page and choose List gist history. Preview shows the deduped train count in that revision. Restore writes another backup, then copies that revision's journal files forward. It does not delete gist files. You can also open `https://gist.github.com/<gist id>/revisions` while signed into GitHub and read an older copy there. Do not sync from 11.2.0 after you restore.
 
 The lifetime pull walks Torn API v2 `user/log?log=6263` from the present back to the oldest page Torn returns, follows the same nanostamp cursor as the script, waits on code 5, and skips duplicate log ids. The key must include **user → log** (or Full Access). A company-only key can still load the overview.
 
-The dashboard shows company overview, employees and working stats, funds and stock when the key can read them, contracts and preferred stat (written back through the journal), training totals, the lifetime chart and filters, gist sync status, and conflicts. It does not post to Discord or Google Sheets, crawl the benchmark, or run price experiments. Those remain in the script because they are not part of the shared journal or they are page actions.
+The dashboard shows company overview, employees and working stats, funds and stock when the key can read them, contracts and preferred stat (written back through the journal), training totals, the lifetime chart and filters, gist sync status, script API usage, and conflicts. Contract cards still show the current days-left estimate, and an end date can still be set where that applies. It does not post to Discord, crawl the benchmark, or run price experiments. Those remain in the script because they are not part of the shared journal or they are page actions.
+
+Google Sheets export is gone. Old gist fields under `goog/` and a leftover local `google_sync_cfg` are ignored by the export path and do not stop sync. The journal still folds those leftover fields so an older install does not break, and a new install does not delete them. Restoring an old backup skips `google_sync_cfg` and `train_sheet_sort`.
 
 ## Tests
 
