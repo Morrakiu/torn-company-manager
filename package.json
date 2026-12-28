@@ -1,0 +1,14 @@
+{
+  "name": "torn-company-manager",
+  "private": true,
+  "description": "Tampermonkey / Torn PDA userscript and static dashboard for Torn company directors.",
+  "scripts": {
+    "check": "node tools/tcm-check.js"
+  },
+  "devDependencies": {
+    "acorn": "^8.19.2",
+    "fake-indexeddb": "^6.2.9",
+    "jsdom": "^26.1.0",
+    "terser": "^5.51.4"
+  }
+}

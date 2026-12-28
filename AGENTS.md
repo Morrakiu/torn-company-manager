@@ -1,6 +1,6 @@
 # TCM agent notes
 
-Torn Company Manager is a Tampermonkey / Torn PDA userscript plus a static web dashboard. Decision support only. Read this file before changing code, then run `node tools/tcm-check.js` and verify against `FEATURE_MAP.md`.
+Torn Company Manager is a Tampermonkey / Torn PDA userscript plus a static web dashboard. Decision support only. Read this file before changing code, then run `npm install && node tools/tcm-check.js` and verify against `FEATURE_MAP.md`.
 
 ## Hard invariants
 
@@ -11,13 +11,13 @@ Torn Company Manager is a Tampermonkey / Torn PDA userscript plus a static web d
 
 ## Required check
 
-Before every commit:
+Before every commit, on a clean checkout:
 
 ```bash
-node tools/tcm-check.js
+npm install && node tools/tcm-check.js
 ```
 
-That command runs every automated test in `tools/` plus the static guardrails. A non-zero exit means do not commit. Use `FEATURE_MAP.md` to see which feature a failure belongs to and which live checks still need a real Torn account or Gist.
+`npm install` installs the root `devDependencies` (`jsdom`, `fake-indexeddb`, `terser`, `acorn`) that the scripts in `tools/` import. `node tools/tcm-check.js` then runs every automated test in `tools/` plus the static guardrails. A non-zero exit means do not commit. Use `FEATURE_MAP.md` to see which feature a failure belongs to and which live checks still need a real Torn account or Gist.
 
 ## Poteto Pyramid
 
@@ -25,7 +25,7 @@ When a mistake repeats or a bad pattern shows up, escalate in this order. Stop a
 
 1. **Architecture / API design.** Make the illegal state unrepresentable. Example: dashboard Torn calls go through `dashboard/lib/torn.js`, which rejects any host other than `api.torn.com`.
 2. **Deterministic static check or test in `tools/`.** The error message must name the root cause and what to do instead. Remove existing copies of the bad pattern in the same change.
-3. **Runtime verification against `FEATURE_MAP.md`.** Provide concrete proof: passing `node tools/tcm-check.js`, plus DOM or screenshot proof for UI changes. Live Torn / Gist checks stay listed as manual.
+3. **Runtime verification against `FEATURE_MAP.md`.** Provide concrete proof: passing `npm install && node tools/tcm-check.js`, plus DOM or screenshot proof for UI changes. Live Torn / Gist checks stay listed as manual.
 4. **Prose rules** in this file or `FEATURE_MAP.md`, last resort only.
 
 Excuse comments that justify a workaround are discouraged. Fix the root cause.
